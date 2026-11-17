@@ -61,11 +61,11 @@
 
 | 구분 | 엔드포인트 (`GET`) | 비고 |
 |---|---|---|
-| 투자자별 매매 동향 (시간별/일자별) | `https://stock.naver.com/api/domestic/market/trend/{time\|daily}?stockExchangeType=KRX&marketType=KOSPI` | KRX 코스피 억원 단위 환산 |
+| 투자자별 매매 동향 (시간별/일자별) | `https://stock.naver.com/api/domestic/market/trend/{time/daily}?stockExchangeType=KRX&marketType=KOSPI` | KRX 코스피 억원 단위 환산 |
 | 증시자금동향 (예탁금/신용/수익증권) | `https://stock.naver.com/api/domestic/market/trendDeposit` | 최근 20영업일 |
-| 3대 지수 기본 시세 | `https://m.stock.naver.com/api/index/{KOSPI\|KOSDAQ\|FUT}/basic` | 현재가 및 등락 |
-| 3대 지수 캔들 차트 | `https://api.stock.naver.com/chart/domestic/index/{KOSPI\|KOSDAQ\|FUT}/{day\|week\|month}?startDateTime=...&endDateTime=...` | 1년 일봉 / 3년 주봉 / 10년 월봉 |
-| 코스피/코스닥 투자정보 | `https://m.stock.naver.com/api/index/{KOSPI\|KOSDAQ}/integration` | 투자자·프로그램·등락종목 |
+| 3대 지수 기본 시세 | `https://m.stock.naver.com/api/index/{KOSPI/KOSDAQ/FUT}/basic` | 현재가 및 등락 |
+| 3대 지수 캔들 차트 | `https://api.stock.naver.com/chart/domestic/index/{KOSPI/KOSDAQ/FUT}/{day/week/month}?startDateTime=...&endDateTime=...` | 1년 일봉 / 3년 주봉 / 10년 월봉 |
+| 코스피/코스닥 투자정보 | `https://m.stock.naver.com/api/index/{KOSPI/KOSDAQ}/integration` | 투자자·프로그램·등락종목 |
 
 ### 3.4 Phase 4: 미국 동향 (`us-dash.js`)
 - **대상 9종 (데스크탑 3열 그리드):**
@@ -75,9 +75,9 @@
 | 구분 | 엔드포인트 (`GET`) |
 |---|---|
 | 미국 지수 기본 시세 (6종) | `https://api.stock.naver.com/index/{code}/basic` |
-| 미국 지수 차트 (1년 일봉 / 3년 주봉 / 10년 월봉) | `https://api.stock.naver.com/chart/foreign/index/{code}/{day\|week\|month}?startDateTime=...&endDateTime=...` |
+| 미국 지수 차트 (1년 일봉 / 3년 주봉 / 10년 월봉) | `https://api.stock.naver.com/chart/foreign/index/{code}/{day/week/month}?startDateTime=...&endDateTime=...` |
 | 미국 선물 기본 시세 (3종) | `https://api.stock.naver.com/futures/{code}/basic` |
-| 미국 선물 차트 (1년 일봉 / 3년 주봉 / 10년 월봉) | `https://api.stock.naver.com/chart/foreign/futures/{code}/{day\|week\|month}?startDateTime=...&endDateTime=...` |
+| 미국 선물 차트 (1년 일봉 / 3년 주봉 / 10년 월봉) | `https://api.stock.naver.com/chart/foreign/futures/{code}/{day/week/month}?startDateTime=...&endDateTime=...` |
 
 ### 3.5 Phase 5~8: 국내·미국 주식 및 ETF (`kr-etf.js`, `kr-stock.js`, `us-etf.js`, `us-stock.js`)
 - 각 메뉴별 상위 100종목 목록을 수신하며 키워드 필터링, 모바일 전용 상세 페이지 바로가기 링크를 제공한다.
