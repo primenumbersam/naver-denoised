@@ -130,3 +130,29 @@ export async function fetchKrEtfs(sort = 'aumDesc') {
   }
   return await resp.json();
 }
+
+export async function openExternalUrl(url) {
+  if (isTauriEnv()) {
+    return await window.__TAURI__.core.invoke('open_external_url', { url });
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+if (isTauriEnv()) {
+  document.addEventListener('click', (e) => {
+    const anchor = e.target?.closest?.('a[target="_blank"]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href');
+    if (href && (href.startsWith('https://') || href.startsWith('http://'))) {
+      e.preventDefault();
+      openExternalUrl(href).catch((err) => console.error('외부 링크 열기 실패:', err));
+    }
+  });
+
+  window.open = (url) => {
+    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+      openExternalUrl(url).catch((err) => console.error('외부 링크 열기 실패:', err));
+    }
+    return null;
+  };
+}

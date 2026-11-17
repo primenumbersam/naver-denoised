@@ -1818,11 +1818,23 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
     })
 }
 
+#[tauri::command]
+pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("Only http/https URLs are allowed".to_string());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::fetch_market_index,
             commands::fetch_market_index_chart,
@@ -1834,7 +1846,8 @@ pub fn run() {
             commands::fetch_us_stocks,
             commands::fetch_kr_stocks,
             commands::fetch_us_etfs,
-            commands::fetch_kr_etfs
+            commands::fetch_kr_etfs,
+            commands::open_external_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
