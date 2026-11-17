@@ -1,21 +1,27 @@
-# N Denoised — 크로스플랫폼 초경량 증권 시황판
+# N-Denoised — 크로스플랫폼 초경량 증권 시황판
 ![screenshot](screen.jpg)
 
-## 1. Overview
+## 1. Overview & Architecture
 - **목표:** 광고와 불필요한 UI 잡음을 제거하고, 공개 금융 JSON API 데이터를 정제(Denoise)해 한눈에 파악할 수 있는 초경량 시황판 제공.
 - **통합 아키텍처:**
-  - **네이티브 앱 (`src-tauri/`):** `Rust + Tauri v2` 단일 바이너리로 Desktop(Windows/macOS/Linux) 및 Android APK 빌드 지원.
-  - **로컬 개발/웹 서버 (`dev_server.py`):** Rust Tauri 커맨드와 동일한 JSON 스키마를 반환하는 Python 표준 라이브러리 기반 프록시 서버(`http://127.0.0.1:8765`).
-- **보안/법적 설계 원칙:** 외부 DB 적재나 재배포 없이 클라이언트 로컬 환경에서 직접 네이버 증권 공개 API를 호출해 렌더링한다.
+  - **네이티브 앱 (`src-tauri/`):** `Rust + Tauri v2` 단일 코드베이스로 Desktop(Linux `.AppImage`/`.deb`, Windows `.exe`/`.msi`, macOS `.dmg`) 및 Android(`.apk`) 빌드 지원.
+  - **로컬 개발/웹 서버 (`dev_server.py`):** Rust Tauri 커맨드와 동일한 JSON 스키마를 반환하는 Python 표준 라이브러리 기반 개발용 프록시 서버(`http://127.0.0.1:8765`).
+- **보안/법적 설계 원칙:** 외부 DB 적재나 서버 중계·재배포 없이 클라이언트 로컬 기기에서 직접 공개 API를 호출해 렌더링한다.
 
 ## 2. Tech Stack
 - **Core Framework:** `Tauri v2` (`src-tauri/`) + `Python 3` Dev Proxy (`dev_server.py`)
-- **Backend (`src-tauri/src/lib.rs`):** `Rust` (2021 Edition), `reqwest`, `tokio`, `serde`
+- **Backend (`src-tauri/src/lib.rs`):** `Rust` (2021 Edition), `reqwest` (`rustls-tls`, `default-features = false`), `tokio`, `serde`
+  - Android 크로스 컴파일 시 `openssl-sys` 의존성 충돌을 방지하기 위해 `reqwest`의 `default-tls`를 비활성화하고 순수 `rustls-tls`를 사용한다.
+  - 11개의 `#[tauri::command]` 함수는 `mod commands` 네임스페이스로 분리되어 Tauri v2 매크로와 충돌 없이 컴파일된다.
 - **Frontend (`src/`):**
   - Zero-build ES Modules (`HTML5`, `CSS3`, `Vanilla JS ES2022+`)
   - Charts: `TradingView Lightweight Charts v4.2.0` (`attributionLogo: false`, Area & Candlestick)
   - Icons & Theme: `Lucide Icons`, Dark/Light 테마 전환(`localStorage`)
   - Responsive Layout: 데스크탑 다열 그리드 / 모바일 햄버거 메뉴 및 컴팩트 테이블
+- **App Identity & Icons (`src-tauri/`):**
+  - `productName`: `N-Denoised` (공백 없는 파일명 접두사로 번들 생성)
+  - `identifier`: `com.miniquant.ndenoised`
+  - `app-icon.png` (`1024x1024` RGBA 32-bit 마스터 아이콘) 기반으로 `cargo tauri icon`을 통해 Windows(`.ico`), macOS(`.icns`), Linux(`.png`), Android(`mipmap-*`) 아이콘 세트를 자동 생성한다.
 
 ## 3. Data Flow & API Endpoints
 
@@ -94,16 +100,30 @@
   - `https://stock.naver.com/*`
   - `https://api.stock.naver.com/*`
 
-## 5. Implementation Status
-- [x] **Dual Backend (`src-tauri/src/lib.rs`, `dev_server.py`):** 8개 메뉴 전체 API 프록시 및 Rust Tauri 커맨드 구현 (`rustc` 미설치 환경으로 Rust 컴파일 검증은 보류)
+## 5. Cross-OS Build & Release Pipeline (`.github/workflows/build.yml`)
+- **트리거:** `workflow_dispatch` (수동 테스트 빌드) 또는 `v*` 태그 푸시 (GitHub Releases 자동 발행).
+- **Desktop (`build-desktop`):**
+  - `ubuntu-24.04`: `N-Denoised_*.AppImage`, `N-Denoised_*.deb`
+  - `windows-latest`: `N-Denoised_*.exe` (NSIS), `N-Denoised_*.msi`
+  - `macos-latest`: `N-Denoised_*.dmg`
+- **Android (`build-android`):**
+  - `ubuntu-24.04` 환경에서 `cargo tauri android init --ci` 및 `cargo tauri android build --apk --debug --target aarch64 --ci`로 키스토어 없이 설치 가능한 테스트용 APK를 생성한다.
+- **Release (`release`):**
+  - `v*` 태그 푸시 시 위 4개 플랫폼의 산출물을 모아 GitHub Releases에 자동 첨부한다.
+
+## 6. Implementation Status
+- [x] **Dual Backend (`src-tauri/src/lib.rs`, `dev_server.py`):** 8개 메뉴 전체 API 프록시 및 Rust Tauri 커맨드 구현 (`cargo check` 및 로컬 `cargo tauri dev` 검증 완료)
 - [x] **Responsive UI (`src/index.html`, `src/styles.css`):** 데스크탑/모바일 반응형 레이아웃, 햄버거 메뉴, Dark/Light 테마 전환
 - [x] **Phase 1~4 대시보드 (`index.js`, `news.js`, `kr-dash.js`, `us-dash.js`):** 시황 카드, 기간별 Area/Candlestick 상세 차트, 뉴스/경제동향, 국내/미국 증시 동향
 - [x] **Phase 5~8 종목/ETF 랭킹 (`kr-etf.js`, `kr-stock.js`, `us-etf.js`, `us-stock.js`):** 시총/거래대금 상위 100종목 테이블, 헤더 정렬, 장외 시세 토글, 모바일 상세 링크
-- [ ] **Cross-OS Build Pipeline:** GitHub Actions 워크플로우 및 Tauri Desktop/Android 빌드 검증
+- [x] **App Icon & Cross-OS CI (`src-tauri/icons/`, `.github/workflows/build.yml`):** 멀티 플랫폼 아이콘 세트 생성 및 Linux/Windows/macOS/Android GitHub Actions 빌드 파이프라인 검증
 
-## 6. Directory Structure
+## 7. Directory Structure
 ```text
 naver-denoised/
+├── .github/
+│   └── workflows/
+│       └── build.yml                 # Desktop(Linux/Win/macOS) + Android CI/Release 파이프라인
 ├── README.md                         # 프로젝트 명세서
 ├── dev_server.py                     # 로컬 웹 개발 서버 (http://127.0.0.1:8765)
 ├── src/                              # Zero-build ES Modules 프론트엔드
@@ -123,7 +143,10 @@ naver-denoised/
 │           └── us-stock.js           # 미국 주식
 └── src-tauri/                        # Rust + Tauri v2 네이티브 코어
     ├── Cargo.toml
+    ├── Cargo.lock
     ├── tauri.conf.json
+    ├── app-icon.png                  # 1024x1024 마스터 아이콘 원본
+    ├── icons/                        # OS별 자동 생성 아이콘 세트
     ├── capabilities/
     │   └── default.json
     └── src/
@@ -131,7 +154,10 @@ naver-denoised/
         └── lib.rs
 ```
 
-## 7. Quick Reference
+## 8. Quick Reference
 - 로컬 웹 개발 서버 실행: `python3 dev_server.py` (`http://127.0.0.1:8765`)
-- Tauri 개발 실행: `cargo tauri dev`
-- Tauri 프로덕션 빌드: `cargo tauri build` / `cargo tauri android build --apk`
+- Tauri 로컬 개발 실행: `cargo tauri dev`
+- Tauri 로컬 프로덕션 빌드: `cargo tauri build`
+- Linux AppImage 실행: `chmod +x N-Denoised_0.1.0_amd64.AppImage && ./N-Denoised_0.1.0_amd64.AppImage`
+- Linux DEB 패키지 설치: `sudo apt install ./N-Denoised_0.1.0_amd64.deb`
+- GitHub Releases 배포 태그 푸시: `git tag v0.1.0 && git push origin v0.1.0`
