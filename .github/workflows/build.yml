@@ -98,15 +98,15 @@ jobs:
           workspaces: src-tauri
 
       - name: Install Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
+        run: cargo install tauri-cli --version "^2" --locked
 
       - name: Initialize Android project and generate icons
         run: |
-          tauri android init --ci
-          tauri icon src-tauri/app-icon.png
+          cargo tauri android init --ci
+          cargo tauri icon src-tauri/app-icon.png
 
       - name: Build Android debug APK
-        run: tauri android build --apk --debug --target aarch64 --ci
+        run: cargo tauri android build --apk --debug --target aarch64 --ci
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
