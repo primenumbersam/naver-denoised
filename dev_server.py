@@ -1,0 +1,983 @@
+#!/usr/bin/env python3
+"""
+Lightweight local dev server for naver-denoised.
+Serves static files from ./src and provides /api/market-index matching Rust Tauri command schema.
+"""
+
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", "8765"))
+SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+    "Referer": "https://m.stock.naver.com/",
+}
+
+
+def fetch_json(url: str, referer: str = "https://m.stock.naver.com/"):
+    req_headers = {**HEADERS, "Referer": referer}
+    req = urllib.request.Request(url, headers=req_headers)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def parse_number(val: str):
+    try:
+        return float(val.replace(",", "").strip())
+    except (ValueError, AttributeError):
+        return None
+
+
+def extract_history(prices_json):
+    by_date = {}
+    if not prices_json or not isinstance(prices_json.get("result"), list):
+        return []
+    for row in prices_json["result"]:
+        date_raw = row.get("localTradedAt") or ""
+        price_raw = row.get("closePrice") or ""
+        if len(date_raw) >= 10:
+            num = parse_number(price_raw)
+            if num is not None:
+                by_date[date_raw[:10]] = num
+    return [{"time": d, "value": by_date[d]} for d in sorted(by_date.keys())]
+
+
+def extract_next_release(detail):
+    for info in detail.get("marketIndexTotalInfos") or []:
+        if info.get("code") == "nextReleaseDate":
+            return info.get("value")
+    return None
+
+
+def fetch_single_item(category: str, code: str, with_prices: bool):
+    detail_url = (
+        f"https://m.stock.naver.com/front-api/marketIndex/productDetail"
+        f"?category={category}&reutersCode={code}"
+    )
+    try:
+        detail_json = fetch_json(detail_url)
+    except Exception as exc:
+        print(f"[WARN] detail fetch failed ({category}/{code}): {exc}")
+        return None
+
+    result = detail_json.get("result")
+    if not result:
+        return None
+
+    history = []
+    if with_prices:
+        prices_url = (
+            f"https://m.stock.naver.com/front-api/marketIndex/prices"
+            f"?category={category}&reutersCode={code}&page=1"
+        )
+        try:
+            history = extract_history(fetch_json(prices_url))
+        except Exception as exc:
+            print(f"[WARN] prices fetch failed ({category}/{code}): {exc}")
+
+    return {
+        "category": category,
+        "code": result.get("reutersCode") or code,
+        "name": result.get("name") or code,
+        "price": result.get("closePrice") or "-",
+        "change": result.get("fluctuations") or "0",
+        "ratio": result.get("fluctuationsRatio") or "0",
+        "trend": (result.get("fluctuationsType") or {}).get("name") or "UNCHANGED",
+        "unit": result.get("unit") or "",
+        "tradedAt": result.get("localTradedAt") or "",
+        "marketStatus": result.get("marketStatus") or "",
+        "nextReleaseDate": extract_next_release(result),
+        "description": result.get("description"),
+        "history": history,
+    }
+
+
+def fetch_category_chunked(category: str, codes: list[str], with_prices: bool):
+    items = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for i in range(0, len(codes), 4):
+            chunk = codes[i : i + 4]
+            results = list(pool.map(lambda c: fetch_single_item(category, c, with_prices), chunk))
+            items.extend([r for r in results if r is not None])
+            time.sleep(0.08)
+    return items
+
+
+def build_market_index_payload():
+    return {
+        "categories": {
+            "exchange": fetch_category_chunked(
+                "exchange", [".DXY", "FX_USDKRW", "FX_EURKRW", "FX_JPYKRW"], True
+            ),
+            "bond": fetch_category_chunked(
+                "bond",
+                [
+                    "KR2YT=RR", "KR5YT=RR", "KR10YT=RR", "KR30YT=RR",
+                    "US2YT=RR", "US5YT=RR", "US10YT=RR", "US30YT=RR",
+                ],
+                True,
+            ),
+            "standardInterest": fetch_category_chunked(
+                "standardInterest", ["KOR", "USA", "EUZ", "JPN"], False
+            ),
+            "energy": fetch_category_chunked("energy", ["CLcv1", "LCOcv1", "DCBc1"], True),
+            "metals": fetch_category_chunked("metals", ["GCcv1", "SIcv1", "HGcv1"], True),
+        }
+    }
+
+
+def parse_float(val):
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        return parse_number(val)
+    return None
+
+
+def parse_yyyymmddhhmmss(raw: str):
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    if len(digits) < 12:
+        return None
+    dt = datetime.strptime(digits[:14].ljust(14, "0"), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    return int(dt.timestamp()), dt.strftime("%Y-%m-%d %H:%M")
+
+
+def format_yyyymmdd(raw: str):
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    if len(digits) < 8:
+        return None
+    return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+
+
+def build_market_chart_payload(category: str, code: str, range_key: str):
+    range_norm = (range_key or "3M").upper()
+    if range_norm not in ("1D", "3M", "1Y", "5Y"):
+        raise ValueError(f"Unsupported range: {range_key}")
+
+    is_intraday = range_norm == "1D"
+    is_fx_bank = category == "exchange" and code.startswith("FX_") and len(code) >= 6
+
+    if is_fx_bank:
+        currency = code[3:6]
+        if is_intraday:
+            url = (
+                "https://m.stock.naver.com/front-api/chart/marketIndex/exchangeRate/day"
+                f"?currency={urllib.parse.quote(currency)}&bankType=hana"
+            )
+        else:
+            p_type, p_range = {
+                "3M": ("month", 3),
+                "1Y": ("year", 1),
+                "5Y": ("year", 5),
+            }[range_norm]
+            url = (
+                "https://m.stock.naver.com/front-api/chart/marketIndex/exchangeRate/period"
+                f"?currency={urllib.parse.quote(currency)}&bankType=hana"
+                f"&periodType={p_type}&range={p_range}"
+            )
+    else:
+        if category == "bond":
+            chart_info_type = "governmentBond"
+        elif category == "exchange":
+            chart_info_type = "index"
+        elif category in ("energy", "metals"):
+            chart_info_type = "futures"
+        else:
+            raise ValueError(f"Unsupported chart category: {category}")
+
+        script_chart_type = {
+            "1D": "day",
+            "3M": "areaMonthThree",
+            "1Y": "areaYear",
+            "5Y": "areaYearFive",
+        }[range_norm]
+        qs = urllib.parse.urlencode({
+            "reutersCode": code,
+            "category": category,
+            "chartInfoType": chart_info_type,
+            "scriptChartType": script_chart_type,
+        })
+        url = f"https://m.stock.naver.com/front-api/chart/pricesByPeriod?{qs}"
+
+    data = fetch_json(url)
+    price_infos = (data.get("result") or {}).get("priceInfos") or []
+    dedup = {}
+
+    for row in price_infos:
+        if is_intraday:
+            raw_dt = row.get("tradeBaseAt") if is_fx_bank else row.get("localDateTime")
+            parsed_dt = parse_yyyymmddhhmmss(raw_dt)
+            val = parse_float(row.get("currentPrice"))
+            if parsed_dt is not None and val is not None:
+                ts, label = parsed_dt
+                dedup[ts] = {
+                    "time": ts,
+                    "label": label,
+                    "value": val,
+                    "open": None,
+                    "high": None,
+                    "low": None,
+                }
+        else:
+            date_str = format_yyyymmdd(row.get("localDate"))
+            val = parse_float(row.get("closingPrice") if is_fx_bank else row.get("closePrice"))
+            if date_str and val is not None:
+                dedup[date_str] = {
+                    "time": date_str,
+                    "label": date_str,
+                    "value": val,
+                    "open": parse_float(row.get("openPrice")),
+                    "high": parse_float(row.get("highPrice")),
+                    "low": parse_float(row.get("lowPrice")),
+                }
+
+    points = [dedup[k] for k in sorted(dedup.keys())]
+    return {
+        "category": category,
+        "code": code,
+        "range": range_norm,
+        "isIntraday": is_intraday,
+        "points": points,
+    }
+
+
+def format_news_datetime(raw: str):
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    if len(digits) >= 12:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]} {digits[8:10]}:{digits[10:12]}"
+    if raw and "T" in raw:
+        return raw[:16].replace("T", " ")
+    return raw or ""
+
+
+def fetch_news_category(category: str):
+    url = f"https://m.stock.naver.com/front-api/news/category?category={category}&pageSize=50&page=1"
+    data = fetch_json(url)
+    items = []
+    for row in (data.get("result") or [])[:50]:
+        office_id = str(row.get("officeId") or "")
+        article_id = str(row.get("articleId") or "")
+        if not office_id or not article_id:
+            continue
+        items.append({
+            "id": f"{office_id}-{article_id}",
+            "title": row.get("titleFull") or row.get("title") or "",
+            "summary": (row.get("body") or "").strip(),
+            "source": row.get("officeName") or "",
+            "publishedAt": format_news_datetime(row.get("datetime") or ""),
+            "url": f"https://n.news.naver.com/mnews/article/{office_id}/{article_id}",
+            "tag": "실시간 속보" if category == "flashnews" else "많이 본 뉴스",
+            "viewCount": None,
+        })
+    return items
+
+
+def fetch_economic_trend():
+    url = "https://m.stock.naver.com/front-api/moneystory/list?tab=economicTrend&size=50&page=0"
+    data = fetch_json(url)
+    raw_list = ((data.get("result") or {}).get("moneyContentList")) or []
+    items = []
+    for row in raw_list[:50]:
+        item_id = row.get("id")
+        if item_id is None:
+            continue
+        category_obj = row.get("category") or {}
+        channel_obj = row.get("channel") or {}
+        sub_name = category_obj.get("subName") or "경제동향"
+        main_id = category_obj.get("mainId")
+        channel_id = channel_obj.get("id")
+        channel_name = channel_obj.get("name") or ""
+        summary = (row.get("aiSummary") or row.get("teaser") or "").strip()
+        display_at = (row.get("displayAt") or "")[:16].replace("T", " ")
+        if channel_id is not None and main_id is not None:
+            detail_url = f"https://story.pay.naver.com/content/{item_id}_{channel_id}_C{main_id}"
+        else:
+            detail_url = f"https://m.stock.naver.com/investment/moneystory/detail/{item_id}"
+        items.append({
+            "id": str(item_id),
+            "title": row.get("title") or "",
+            "summary": summary,
+            "source": channel_name,
+            "publishedAt": display_at,
+            "url": detail_url,
+            "tag": sub_name,
+            "viewCount": row.get("viewCount"),
+        })
+    return items
+
+
+def build_news_feed_payload():
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_flash = pool.submit(fetch_news_category, "flashnews")
+        f_rank = pool.submit(fetch_news_category, "ranknews")
+        f_econ = pool.submit(fetch_economic_trend)
+        return {
+            "flashnews": f_flash.result(),
+            "ranknews": f_rank.result(),
+            "economicTrend": f_econ.result(),
+        }
+
+
+def build_kr_index_chart_payload(code: str, period: str = "day"):
+    period_norm = (period or "day").lower()
+    if period_norm not in ("day", "week", "month"):
+        raise ValueError(f"Unsupported period: {period}")
+    days = {"day": 365, "week": 365 * 3, "month": 365 * 10}[period_norm]
+    now = datetime.now(timezone.utc) + timedelta(hours=9)
+    start_dt = (now - timedelta(days=days)).strftime("%Y%m%d0000")
+    end_dt = now.strftime("%Y%m%d2359")
+    url = (
+        f"https://api.stock.naver.com/chart/domestic/index/{urllib.parse.quote(code)}/{period_norm}"
+        f"?startDateTime={start_dt}&endDateTime={end_dt}"
+    )
+    arr = fetch_json(url)
+    dedup = {}
+    if isinstance(arr, list):
+        for row in arr:
+            d = format_yyyymmdd(row.get("localDate"))
+            c = parse_float(row.get("closePrice"))
+            o = parse_float(row.get("openPrice"))
+            h = parse_float(row.get("highPrice"))
+            l = parse_float(row.get("lowPrice"))
+            v = parse_float(row.get("accumulatedTradingVolume"))
+            if d and c is not None:
+                dedup[d] = {
+                    "time": d,
+                    "open": o if o is not None else c,
+                    "high": h if h is not None else c,
+                    "low": l if l is not None else c,
+                    "close": c,
+                    "volume": int(v) if v is not None else 0,
+                }
+    points = [dedup[k] for k in sorted(dedup.keys())]
+    return {"code": code, "period": period_norm, "points": points}
+
+
+def fetch_kr_index_card(code: str):
+    basic = fetch_json(f"https://m.stock.naver.com/api/index/{code}/basic")
+    integration = None
+    if code in ("KOSPI", "KOSDAQ"):
+        try:
+            integ_raw = fetch_json(f"https://m.stock.naver.com/api/index/{code}/integration")
+            integration = {
+                "dealTrendInfo": integ_raw.get("dealTrendInfo"),
+                "programTrendInfo": integ_raw.get("programTrendInfo"),
+                "upDownStockInfo": integ_raw.get("upDownStockInfo"),
+            }
+        except Exception as exc:
+            print(f"[WARN] integration failed ({code}): {exc}")
+
+    chart_payload = build_kr_index_chart_payload(code, "day")
+    return {
+        "code": code,
+        "name": basic.get("stockName") or code,
+        "price": basic.get("closePrice") or "-",
+        "change": basic.get("compareToPreviousClosePrice") or "0",
+        "ratio": basic.get("fluctuationsRatio") or "0",
+        "trend": (basic.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED",
+        "tradedAt": basic.get("localTradedAt") or "",
+        "marketStatus": basic.get("marketStatus") or "",
+        "integration": integration,
+        "history": chart_payload["points"],
+    }
+
+
+def extract_investor_row(row: dict, include_time: bool):
+    by_gubun = {}
+    for item in row.get("netAmounts") or []:
+        g = str(item.get("investorGubun") or "")
+        val = parse_float(item.get("diffValue"))
+        if g and val is not None:
+            by_gubun[g] = val
+
+    def to_eok(codes):
+        total = sum(by_gubun.get(c, 0.0) for c in codes)
+        return round(total / 100_000_000)
+
+    raw_time = row.get("time") or ""
+    time_str = f"{raw_time[:2]}:{raw_time[2:4]}" if len(raw_time) >= 4 else ""
+    out = {
+        "bizdate": format_yyyymmdd(row.get("bizdate")) or (row.get("bizdate") or ""),
+        "personal": to_eok(["8000"]),
+        "foreign": to_eok(["9000", "9001"]),
+        "institution": to_eok(["1000", "2000", "3000", "3100", "4000", "5000", "6000"]),
+        "financial": to_eok(["1000"]),
+        "trust": to_eok(["3000"]),
+        "pension": to_eok(["6000"]),
+    }
+    if include_time:
+        out["time"] = time_str
+    return out
+
+
+def fetch_kr_investor_trend(kind: str):
+    url = f"https://stock.naver.com/api/domestic/market/trend/{kind}?stockExchangeType=KRX&marketType=KOSPI"
+    data = fetch_json(url, referer="https://stock.naver.com/")
+    rows = data.get("content") or []
+    return [extract_investor_row(r, include_time=(kind == "time")) for r in rows]
+
+
+def fetch_kr_deposit_trend():
+    url = "https://stock.naver.com/api/domestic/market/trendDeposit"
+    data = fetch_json(url, referer="https://stock.naver.com/")
+    rows = data.get("content") or []
+    out = []
+    for r in rows:
+        out.append({
+            "bizdate": format_yyyymmdd(r.get("bizdate")) or (r.get("bizdate") or ""),
+            "customerDeposit": parse_float(r.get("customerDeposit")),
+            "customerDepositDiff": parse_float(r.get("customerDepositDiff")),
+            "creditLoan": parse_float(r.get("creditLoan")),
+            "creditLoanDiff": parse_float(r.get("creditLoanDiff")),
+            "stockFund": parse_float(r.get("beneficiaryCertificateStock")),
+            "stockFundDiff": parse_float(r.get("beneficiaryCertificateStockDiff")),
+            "bondFund": parse_float(r.get("beneficiaryCertificateBond")),
+            "bondFundDiff": parse_float(r.get("beneficiaryCertificateBondDiff")),
+            "mixedFund": parse_float(r.get("beneficiaryCertificateMixing")),
+            "mixedFundDiff": parse_float(r.get("beneficiaryCertificateMixingDiff")),
+        })
+    return out
+
+
+def build_kr_dashboard_payload():
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_indices = [pool.submit(fetch_kr_index_card, c) for c in ("KOSPI", "KOSDAQ", "FUT")]
+        f_time = pool.submit(fetch_kr_investor_trend, "time")
+        f_daily = pool.submit(fetch_kr_investor_trend, "daily")
+        f_dep = pool.submit(fetch_kr_deposit_trend)
+        return {
+            "indices": [f.result() for f in f_indices],
+            "investorTrend": {
+                "time": f_time.result(),
+                "daily": f_daily.result(),
+            },
+            "depositTrend": f_dep.result(),
+        }
+
+
+US_INDEX_CODES = [".INX", ".NDX", ".DJI", ".SOX", ".IXIC", ".VIX"]
+US_FUTURES_CODES = ["EScv1", "NQcv1", "YMcv1"]
+
+
+def build_us_chart_payload(kind: str, code: str, period: str = "day"):
+    kind_norm = (kind or "index").lower()
+    if kind_norm not in ("index", "futures"):
+        raise ValueError(f"Unsupported US kind: {kind}")
+    period_norm = (period or "day").lower()
+    if period_norm not in ("day", "week", "month"):
+        raise ValueError(f"Unsupported period: {period}")
+    days = {"day": 365, "week": 365 * 3, "month": 365 * 10}[period_norm]
+    now = datetime.now(timezone.utc) + timedelta(hours=9)
+    start_dt = (now - timedelta(days=days)).strftime("%Y%m%d0000")
+    end_dt = now.strftime("%Y%m%d2359")
+    url = (
+        f"https://api.stock.naver.com/chart/foreign/{kind_norm}/{urllib.parse.quote(code)}/{period_norm}"
+        f"?startDateTime={start_dt}&endDateTime={end_dt}"
+    )
+    arr = fetch_json(url, referer="https://stock.naver.com/")
+    dedup = {}
+    if isinstance(arr, list):
+        for row in arr:
+            d = format_yyyymmdd(row.get("localDate"))
+            c = parse_float(row.get("closePrice"))
+            o = parse_float(row.get("openPrice"))
+            h = parse_float(row.get("highPrice"))
+            l = parse_float(row.get("lowPrice"))
+            v = parse_float(row.get("accumulatedTradingVolume"))
+            if d and c is not None:
+                dedup[d] = {
+                    "time": d,
+                    "open": o if o is not None else c,
+                    "high": h if h is not None else c,
+                    "low": l if l is not None else c,
+                    "close": c,
+                    "volume": int(v) if v is not None else 0,
+                }
+    points = [dedup[k] for k in sorted(dedup.keys())]
+    return {"kind": kind_norm, "code": code, "period": period_norm, "points": points}
+
+
+def fetch_us_card(kind: str, code: str):
+    basic = fetch_json(
+        f"https://api.stock.naver.com/{kind}/{urllib.parse.quote(code)}/basic",
+        referer="https://stock.naver.com/",
+    )
+    chart_payload = build_us_chart_payload(kind, code, "day")
+    name_key = "indexName" if kind == "index" else "futuresName"
+    return {
+        "kind": kind,
+        "code": code,
+        "name": basic.get(name_key) or code,
+        "price": basic.get("closePrice") or "-",
+        "change": basic.get("compareToPreviousClosePrice") or "0",
+        "ratio": basic.get("fluctuationsRatio") or "0",
+        "trend": (basic.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED",
+        "tradedAt": basic.get("localTradedAt") or "",
+        "marketStatus": basic.get("marketStatus") or "",
+        "history": chart_payload["points"],
+    }
+
+
+def build_us_dashboard_payload():
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f_indices = [pool.submit(fetch_us_card, "index", c) for c in US_INDEX_CODES]
+        f_futures = [pool.submit(fetch_us_card, "futures", c) for c in US_FUTURES_CODES]
+        return {
+            "indices": [f.result() for f in f_indices],
+            "futures": [f.result() for f in f_futures],
+        }
+
+
+def build_us_stocks_payload(sort: str = "marketValue"):
+    sort_norm = sort if sort in ("marketValue", "priceTop") else "marketValue"
+    url = f"https://api.stock.naver.com/stock/nation/USA/{sort_norm}?page=1&pageSize=100"
+    data = fetch_json(url, referer="https://m.stock.naver.com/")
+    stocks = data.get("stocks") or []
+    items = []
+    for idx, row in enumerate(stocks[:100], start=1):
+        reuters_code = row.get("reutersCode") or row.get("itemCode") or ""
+        if not reuters_code:
+            continue
+        industry = row.get("industryCodeType") or {}
+        exchange = row.get("stockExchangeType") or {}
+        over_raw = row.get("overMarketPriceInfo")
+        over_market = None
+        if isinstance(over_raw, dict) and over_raw.get("overPrice"):
+            sess_raw = over_raw.get("tradingSessionType") or ""
+            sess_label = "Pre" if "PRE" in sess_raw else ("After" if "AFTER" in sess_raw else "Over")
+            over_market = {
+                "session": sess_label,
+                "status": over_raw.get("overMarketStatus") or "",
+                "price": over_raw.get("overPrice") or "-",
+                "change": over_raw.get("compareToPreviousClosePrice") or "0",
+                "ratio": over_raw.get("fluctuationsRatio") or "0",
+                "trend": (over_raw.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED",
+            }
+        items.append({
+            "rank": idx,
+            "reutersCode": reuters_code,
+            "symbolCode": row.get("symbolCode") or reuters_code,
+            "name": row.get("stockName") or row.get("stockNameEng") or reuters_code,
+            "logoUrl": row.get("itemLogoPngUrl") or row.get("itemLogoUrl") or "",
+            "sector": industry.get("industryGroupKor") or "-",
+            "exchange": exchange.get("name") or "",
+            "price": row.get("closePrice") or "-",
+            "change": row.get("compareToPreviousClosePrice") or "0",
+            "ratio": row.get("fluctuationsRatio") or "0",
+            "trend": (row.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED",
+            "overMarket": over_market,
+            "tradingValue": row.get("accumulatedTradingValue") or "-",
+            "marketCap": row.get("marketValueHangeul") or row.get("marketValue") or "-",
+            "url": f"https://m.stock.naver.com/worldstock/stock/{urllib.parse.quote(reuters_code, safe='.')}/total",
+        })
+    return {
+        "sort": sort_norm,
+        "totalCount": len(items),
+        "items": items,
+    }
+
+
+def format_krw_eok_jo(raw_won):
+    val = parse_float(raw_won)
+    if val is None:
+        return "-"
+    eok = round(val / 100_000_000)
+    if eok >= 10_000:
+        jo = eok // 10_000
+        rem = eok % 10_000
+        return f"{jo:,}조 {rem:,}억" if rem > 0 else f"{jo:,}조"
+    if eok > 0:
+        return f"{eok:,}억"
+    man = round(val / 10_000)
+    return f"{man:,}만" if man > 0 else "-"
+
+
+def format_decimal_2(raw):
+    val = parse_float(raw)
+    if val is None:
+        return "-"
+    return f"{val:.2f}"
+
+
+def build_kr_stocks_payload(sort: str = "marketSum"):
+    sort_norm = sort if sort in ("marketSum", "priceTop") else "marketSum"
+    url = (
+        "https://stock.naver.com/api/domestic/market/stock/default"
+        f"?tradeType=KRX&marketType=ALL&orderType={sort_norm}&startIdx=0&pageSize=100"
+    )
+    rows = fetch_json(url, referer="https://stock.naver.com/")
+    if not isinstance(rows, list):
+        rows = []
+
+    items = []
+    for idx, row in enumerate(rows[:100], start=1):
+        code = str(row.get("itemcode") or "")
+        if not code:
+            continue
+        up_down = str(row.get("upDownGb") or "3")
+        if up_down in ("1", "2"):
+            trend = "RISING"
+        elif up_down in ("4", "5"):
+            trend = "FALLING"
+        else:
+            trend = "UNCHANGED"
+
+        now_val = parse_float(row.get("nowPrice"))
+        chg_val = parse_float(row.get("prevChangePrice"))
+        price_str = f"{int(round(now_val)):,}" if now_val is not None else "-"
+        change_str = f"{int(round(chg_val)):,}" if chg_val is not None else "0"
+        sosok = str(row.get("sosok") or "")
+        market = "KOSPI" if sosok == "0" else ("KOSDAQ" if sosok == "1" else "KRX")
+
+        items.append({
+            "rank": idx,
+            "code": code,
+            "name": row.get("itemname") or code,
+            "market": market,
+            "logoUrl": f"https://ssl.pstatic.net/imgstock/fn/real/logo/png/stock/Stock{code}.png",
+            "price": price_str,
+            "change": change_str,
+            "ratio": str(row.get("prevChangeRate") or "0"),
+            "trend": trend,
+            "tradingValue": format_krw_eok_jo(row.get("tradeAmount")),
+            "marketCap": format_krw_eok_jo(row.get("marketSum")),
+            "per": format_decimal_2(row.get("per")),
+            "pbr": format_decimal_2(row.get("pbr")),
+            "url": f"https://m.stock.naver.com/domestic/stock/{code}/total",
+        })
+
+    return {
+        "sort": sort_norm,
+        "totalCount": len(items),
+        "items": items,
+    }
+
+
+def format_usd_price(raw):
+    val = parse_float(raw)
+    if val is None:
+        return "-"
+    return f"{val:,.2f}"
+
+
+def format_usd_eok_jo(raw_usd):
+    val = parse_float(raw_usd)
+    if val is None:
+        return "-"
+    eok = round(val / 100_000_000)
+    if eok >= 10_000:
+        jo = eok // 10_000
+        rem = eok % 10_000
+        return f"{jo:,}조 {rem:,}억 USD" if rem > 0 else f"{jo:,}조 USD"
+    if eok > 0:
+        return f"{eok:,}억 USD"
+    man = round(val / 10_000)
+    return f"{man:,}만 USD" if man > 0 else "-"
+
+
+def movement_to_trend(mv: str):
+    m = (mv or "").lower()
+    if m == "rising":
+        return "RISING"
+    if m == "falling":
+        return "FALLING"
+    return "UNCHANGED"
+
+
+def extract_etf_category(themes):
+    if not isinstance(themes, list) or not themes:
+        return "-"
+    t = themes[0]
+    large = t.get("largeCategoryName") or ""
+    mid = t.get("middleCategoryName") or ""
+    if large and mid:
+        return f"{large} · {mid}"
+    return large or mid or "-"
+
+
+def build_us_etfs_payload(sort: str = "marketCap"):
+    sort_norm = sort if sort in ("marketCap", "tradingValue") else "marketCap"
+    url = (
+        "https://stock.naver.com/api/stockSecurity/etfs/v2/foreign"
+        f"?sortType={sort_norm}&sortDirection=desc&index=0&size=100"
+    )
+    data = fetch_json(url, referer="https://stock.naver.com/")
+    rows = data.get("items") or []
+
+    items = []
+    for idx, row in enumerate(rows[:100], start=1):
+        code = row.get("itemCode") or row.get("symbolCode") or ""
+        if not code:
+            continue
+        over_raw = row.get("overMarketPriceInfo")
+        over_market = None
+        if isinstance(over_raw, dict) and over_raw.get("currentPrice"):
+            sess_raw = over_raw.get("tradingSessionType") or ""
+            sess_label = "Pre" if "PRE" in sess_raw else ("After" if "AFTER" in sess_raw else "Over")
+            chg_f = parse_float(over_raw.get("changePrice"))
+            over_market = {
+                "session": sess_label,
+                "status": "OPEN",
+                "price": format_usd_price(over_raw.get("currentPrice")),
+                "change": f"{chg_f:.2f}" if chg_f is not None else "0",
+                "ratio": str(over_raw.get("changeRate") or "0"),
+                "trend": movement_to_trend(over_raw.get("priceMovement")),
+            }
+
+        chg_reg = parse_float(row.get("changePrice"))
+        items.append({
+            "rank": idx,
+            "reutersCode": code,
+            "symbolCode": row.get("symbolCode") or code,
+            "name": row.get("itemName") or code,
+            "logoUrl": row.get("itemLogoUrl") or "",
+            "category": extract_etf_category(row.get("belongingThemes")),
+            "exchange": row.get("exchangeCode") or "",
+            "price": format_usd_price(row.get("currentPrice")),
+            "change": f"{chg_reg:.2f}" if chg_reg is not None else "0",
+            "ratio": str(row.get("changeRate") or "0"),
+            "trend": movement_to_trend(row.get("priceMovement")),
+            "overMarket": over_market,
+            "tradingValue": format_usd_eok_jo(row.get("tradingValue")),
+            "marketCap": format_usd_eok_jo(row.get("marketCap")),
+            "url": f"https://m.stock.naver.com/worldstock/etf/{urllib.parse.quote(code, safe='.')}/total",
+        })
+
+    return {
+        "sort": sort_norm,
+        "totalCount": len(items),
+        "items": items,
+    }
+
+
+KR_ETF_BRAND_MAP = {
+    "WON": "WON",
+    "VITA": "VITA",
+    "UNICORN": "UNICORN",
+    "TRUSTON": "TRUSTON",
+    "TREX": "TREX",
+    "TIME": "TIME",
+    "TIGER": "TIGER",
+    "SOL": "SOL",
+    "RISE": "RISE",
+    "PLUS": "PLUS",
+    "KODEX": "KODEX",
+    "KoAct": "KoAct",
+    "KIWOOM": "KIWOOM",
+    "KCGI": "KCGI",
+    "IBK": "IBK",
+    "HK": "HK",
+    "HANARO": "HANARO",
+    "FOCUS": "FOCUS",
+    "DAISHIN": "DAISHIN",
+    "BNK": "BNK",
+    "ACE": "ACE",
+    "파워": "POWER",
+    "에셋플러스": "ASSETPLUS",
+    "마이티": "MIGHTY",
+    "마이다스": "MIDAS",
+    "1Q": "1Q",
+}
+
+
+def extract_kr_etf_logo_url(item_name: str):
+    prefix = (item_name or "").strip().split(" ", 1)[0]
+    brand = KR_ETF_BRAND_MAP.get(prefix)
+    if not brand:
+        for k, v in KR_ETF_BRAND_MAP.items():
+            if (item_name or "").startswith(k):
+                brand = v
+                break
+    if not brand:
+        return ""
+    return f"https://ssl.pstatic.net/imgstock/fn/real/logo/etf/StockKRETF{brand}.svg"
+
+
+def build_kr_etfs_payload(sort: str = "aumDesc"):
+    sort_norm = sort if sort in ("aumDesc", "tradingValueDesc") else "aumDesc"
+    url = (
+        "https://stock.naver.com/api/stockSecurity/etfs/v3/domestic"
+        f"?listingType={sort_norm}&index=0&size=100"
+    )
+    data = fetch_json(url, referer="https://stock.naver.com/")
+    rows = data.get("items") or []
+
+    items = []
+    for idx, row in enumerate(rows[:100], start=1):
+        code = str(row.get("itemCode") or "")
+        if not code:
+            continue
+        krx = row.get("krx") or {}
+        now_val = parse_float(krx.get("currentPrice"))
+        chg_val = parse_float(krx.get("changePrice"))
+        price_str = f"{int(round(now_val)):,}" if now_val is not None else "-"
+        change_str = f"{int(round(chg_val)):,}" if chg_val is not None else "0"
+
+        item_name = row.get("itemName") or code
+        items.append({
+            "rank": idx,
+            "code": code,
+            "name": item_name,
+            "market": row.get("marketType") or "KRX",
+            "logoUrl": extract_kr_etf_logo_url(item_name),
+            "price": price_str,
+            "change": change_str,
+            "ratio": str(krx.get("changeRate") or "0"),
+            "trend": movement_to_trend(krx.get("priceMovement") or ""),
+            "tradingValue": format_krw_eok_jo(krx.get("tradingValue")),
+            "marketCap": format_krw_eok_jo(row.get("totalNetAssets")),
+            "category": row.get("etfType") or "-",
+            "url": f"https://m.stock.naver.com/domestic/stock/{code}/",
+        })
+
+    return {
+        "sort": sort_norm,
+        "totalCount": len(items),
+        "items": items,
+    }
+
+
+class DevHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=SRC_DIR, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        super().end_headers()
+
+    def send_json(self, status: int, payload: dict):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/market-index":
+            try:
+                self.send_json(200, build_market_index_payload())
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/news":
+            try:
+                self.send_json(200, build_news_feed_payload())
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/kr-dash":
+            try:
+                self.send_json(200, build_kr_dashboard_payload())
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/kr-dash/chart":
+            params = urllib.parse.parse_qs(parsed.query)
+            code = (params.get("code") or [""])[0]
+            period = (params.get("period") or ["day"])[0]
+            if not code:
+                self.send_json(400, {"error": "code is required"})
+                return
+            try:
+                self.send_json(200, build_kr_index_chart_payload(code, period))
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/us-dash":
+            try:
+                self.send_json(200, build_us_dashboard_payload())
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/us-dash/chart":
+            params = urllib.parse.parse_qs(parsed.query)
+            kind = (params.get("kind") or ["index"])[0]
+            code = (params.get("code") or [""])[0]
+            period = (params.get("period") or ["day"])[0]
+            if not code:
+                self.send_json(400, {"error": "code is required"})
+                return
+            try:
+                self.send_json(200, build_us_chart_payload(kind, code, period))
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/us-stocks":
+            params = urllib.parse.parse_qs(parsed.query)
+            sort = (params.get("sort") or ["marketValue"])[0]
+            try:
+                self.send_json(200, build_us_stocks_payload(sort))
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/kr-stocks":
+            params = urllib.parse.parse_qs(parsed.query)
+            sort = (params.get("sort") or ["marketSum"])[0]
+            try:
+                self.send_json(200, build_kr_stocks_payload(sort))
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/us-etfs":
+            params = urllib.parse.parse_qs(parsed.query)
+            sort = (params.get("sort") or ["marketCap"])[0]
+            try:
+                self.send_json(200, build_us_etfs_payload(sort))
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/kr-etfs":
+            params = urllib.parse.parse_qs(parsed.query)
+            sort = (params.get("sort") or ["aumDesc"])[0]
+            try:
+                self.send_json(200, build_kr_etfs_payload(sort))
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/market-index/chart":
+            params = urllib.parse.parse_qs(parsed.query)
+            category = (params.get("category") or [""])[0]
+            code = (params.get("code") or [""])[0]
+            range_key = (params.get("range") or ["3M"])[0]
+            if not category or not code:
+                self.send_json(400, {"error": "category and code are required"})
+                return
+            try:
+                self.send_json(200, build_market_chart_payload(category, code, range_key))
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": str(exc)})
+            return
+
+        super().do_GET()
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), DevHandler)
+    print(f"Naver Denoised Dev Server running at http://127.0.0.1:{PORT}")
+    server.serve_forever()

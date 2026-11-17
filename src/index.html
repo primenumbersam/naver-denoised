@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>N Denoised — 시장 지표</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <a href="http://gitsam.com" target="_blank" rel="noopener noreferrer" class="brand-icon" title="gitsam.com">
+          <i data-lucide="paw-print"></i>
+        </a>
+        <a href="#index" id="brandHomeLink" class="brand-title-link" title="시장 지표로 이동">
+          <h1 class="brand-title">N Denoised</h1>
+        </a>
+      </div>
+
+      <nav id="desktopNav" class="nav-desktop" aria-label="주 메뉴"></nav>
+
+      <div class="header-actions">
+        <span id="lastUpdated" class="status-text">불러오는 중...</span>
+        <button id="refreshBtn" type="button" class="icon-btn" title="새로고침">
+          <i data-lucide="refresh-cw"></i>
+          <span>새로고침</span>
+        </button>
+        <button id="themeBtn" type="button" class="icon-btn" title="테마 전환">
+          <i data-lucide="sun"></i>
+        </button>
+        <button id="hamburgerBtn" type="button" class="icon-btn hamburger-btn" title="메뉴" aria-expanded="false">
+          <i data-lucide="menu"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="mobileDrawer" class="mobile-drawer" aria-label="모바일 메뉴">
+    <div id="mobileNav" class="mobile-drawer-grid"></div>
+  </div>
+
+  <main id="dashboardRoot" class="main-container">
+    <div class="state-banner">시장 지표 데이터를 불러오는 중입니다...</div>
+  </main>
+
+  <footer class="app-footer">
+    ㄱ이버 잡음제거 by 동이동순 · Charts powered by <a href="https://www.tradingview.com/" target="_blank"
+      rel="noopener noreferrer">TradingView</a>
+  </footer>
+
+  <div id="detailOverlay" class="detail-overlay"></div>
+
+  <script type="module">
+    import {
+      fetchMarketIndex,
+      fetchNewsFeed,
+      fetchKrDashboard,
+      fetchUsDashboard,
+      fetchUsStocks,
+      fetchKrStocks,
+      fetchUsEtfs,
+      fetchKrEtfs,
+    } from './js/api.js';
+    import { getTheme, setTheme } from './js/store.js';
+    import {
+      renderMarketIndex,
+      updateChartsTheme,
+      openDetailView,
+      closeDetailView,
+      destroyCharts,
+    } from './js/providers/index.js';
+    import { renderNewsView } from './js/providers/news.js';
+    import {
+      renderKrDashboard,
+      destroyKrCharts,
+      destroyKrDetailChart,
+      updateKrChartsTheme,
+    } from './js/providers/kr-dash.js';
+    import {
+      renderUsDashboard,
+      destroyUsCharts,
+      destroyUsDetailChart,
+      updateUsChartsTheme,
+    } from './js/providers/us-dash.js';
+    import { renderUsStocksView } from './js/providers/us-stock.js';
+    import { renderKrStocksView } from './js/providers/kr-stock.js';
+    import { renderUsEtfsView } from './js/providers/us-etf.js';
+    import { renderKrEtfsView } from './js/providers/kr-etf.js';
+
+    const MENUS = [
+      { id: 'index', label: '시장 지표' },
+      { id: 'news', label: '뉴스' },
+      { id: 'kr-dash', label: '국내 동향' },
+      { id: 'us-dash', label: '미국 동향' },
+      { id: 'kr-etf', label: '국내 ETF' },
+      { id: 'kr-stock', label: '국내 주식' },
+      { id: 'us-etf', label: '미국 ETF' },
+      { id: 'us-stock', label: '미국 주식' },
+    ];
+
+    let activeMenu = 'index';
+    let cachedMarketIndex = null;
+    let cachedNews = null;
+    let cachedKrDash = null;
+    let cachedUsDash = null;
+    let activeUsStockSort = 'marketValue';
+    const cachedUsStocks = { marketValue: null, priceTop: null };
+    let activeKrStockSort = 'marketSum';
+    const cachedKrStocks = { marketSum: null, priceTop: null };
+    let activeUsEtfSort = 'marketCap';
+    const cachedUsEtfs = { marketCap: null, tradingValue: null };
+    let activeKrEtfSort = 'aumDesc';
+    const cachedKrEtfs = { aumDesc: null, tradingValueDesc: null };
+
+    const rootEl = document.getElementById('dashboardRoot');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const themeBtn = document.getElementById('themeBtn');
+    const hamburgerBtn = document.getElementById('hamburgerBtn');
+    const mobileDrawer = document.getElementById('mobileDrawer');
+    const desktopNav = document.getElementById('desktopNav');
+    const mobileNav = document.getElementById('mobileNav');
+    const lastUpdatedEl = document.getElementById('lastUpdated');
+    const detailOverlay = document.getElementById('detailOverlay');
+
+    function renderMenus() {
+      const buildButtons = (container) => {
+        container.innerHTML = '';
+        for (const menu of MENUS) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `nav-item${activeMenu === menu.id ? ' active' : ''}`;
+          btn.textContent = menu.label;
+          btn.addEventListener('click', () => selectMenu(menu.id));
+          container.appendChild(btn);
+        }
+      };
+      buildButtons(desktopNav);
+      buildButtons(mobileNav);
+    }
+
+    function setDrawerOpen(isOpen) {
+      mobileDrawer.classList.toggle('open', isOpen);
+      hamburgerBtn.setAttribute('aria-expanded', String(isOpen));
+      hamburgerBtn.innerHTML = `<i data-lucide="${isOpen ? 'x' : 'menu'}"></i>`;
+      if (window.lucide) {
+        window.lucide.createIcons();
+      }
+    }
+
+    function selectMenu(menuId) {
+      activeMenu = menuId;
+      renderMenus();
+      setDrawerOpen(false);
+
+      if (menuId === 'index') {
+        destroyKrCharts();
+        destroyUsCharts();
+        if (cachedMarketIndex) {
+          renderMarketIndex(rootEl, cachedMarketIndex, (item) => openDetailView(detailOverlay, item));
+        } else {
+          loadMarketIndex();
+        }
+      } else if (menuId === 'news') {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        if (cachedNews) {
+          renderNewsView(rootEl, cachedNews);
+        } else {
+          loadNews();
+        }
+      } else if (menuId === 'kr-dash') {
+        destroyCharts();
+        destroyUsCharts();
+        if (cachedKrDash) {
+          renderKrDashboard(rootEl, detailOverlay, cachedKrDash);
+        } else {
+          loadKrDashboard();
+        }
+      } else if (menuId === 'us-dash') {
+        destroyCharts();
+        destroyKrCharts();
+        if (cachedUsDash) {
+          renderUsDashboard(rootEl, detailOverlay, cachedUsDash);
+        } else {
+          loadUsDashboard();
+        }
+      } else if (menuId === 'kr-etf') {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        const cached = cachedKrEtfs[activeKrEtfSort];
+        if (cached) {
+          renderKrEtfsView(rootEl, cached, activeKrEtfSort, handleKrEtfSortChange);
+        } else {
+          loadKrEtfs(activeKrEtfSort);
+        }
+      } else if (menuId === 'kr-stock') {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        const cached = cachedKrStocks[activeKrStockSort];
+        if (cached) {
+          renderKrStocksView(rootEl, cached, activeKrStockSort, handleKrStockSortChange);
+        } else {
+          loadKrStocks(activeKrStockSort);
+        }
+      } else if (menuId === 'us-etf') {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        const cached = cachedUsEtfs[activeUsEtfSort];
+        if (cached) {
+          renderUsEtfsView(rootEl, cached, activeUsEtfSort, handleUsEtfSortChange);
+        } else {
+          loadUsEtfs(activeUsEtfSort);
+        }
+      } else if (menuId === 'us-stock') {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        const cached = cachedUsStocks[activeUsStockSort];
+        if (cached) {
+          renderUsStocksView(rootEl, cached, activeUsStockSort, handleUsStockSortChange);
+        } else {
+          loadUsStocks(activeUsStockSort);
+        }
+      } else {
+        destroyCharts();
+        destroyKrCharts();
+        destroyUsCharts();
+        const label = MENUS.find((m) => m.id === menuId)?.label || menuId;
+        rootEl.innerHTML = `<div class="state-banner">${label} 화면은 다음 단계에서 구현 예정입니다.</div>`;
+      }
+    }
+
+    function applyThemeUI(theme) {
+      setTheme(theme);
+      const iconName = theme === 'dark' ? 'sun' : 'moon';
+      themeBtn.innerHTML = `<i data-lucide="${iconName}"></i>`;
+      if (window.lucide) {
+        window.lucide.createIcons();
+      }
+      updateChartsTheme();
+      updateKrChartsTheme();
+      updateUsChartsTheme();
+    }
+
+    async function loadMarketIndex() {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      try {
+        cachedMarketIndex = await fetchMarketIndex();
+        if (activeMenu === 'index') {
+          renderMarketIndex(rootEl, cachedMarketIndex, (item) => openDetailView(detailOverlay, item));
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">데이터 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    async function loadNews() {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">뉴스 및 경제동향을 불러오는 중입니다...</div>`;
+      try {
+        cachedNews = await fetchNewsFeed();
+        if (activeMenu === 'news') {
+          renderNewsView(rootEl, cachedNews);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">뉴스 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    async function loadKrDashboard() {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">국내 동향 데이터를 불러오는 중입니다...</div>`;
+      try {
+        cachedKrDash = await fetchKrDashboard();
+        if (activeMenu === 'kr-dash') {
+          renderKrDashboard(rootEl, detailOverlay, cachedKrDash);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">국내 동향 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    async function loadUsDashboard() {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">미국 동향 데이터를 불러오는 중입니다...</div>`;
+      try {
+        cachedUsDash = await fetchUsDashboard();
+        if (activeMenu === 'us-dash') {
+          renderUsDashboard(rootEl, detailOverlay, cachedUsDash);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">미국 동향 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    async function loadUsStocks(sortKey = activeUsStockSort) {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">미국 주식 목록을 불러오는 중입니다...</div>`;
+      try {
+        const data = await fetchUsStocks(sortKey);
+        cachedUsStocks[sortKey] = data;
+        if (activeMenu === 'us-stock' && activeUsStockSort === sortKey) {
+          renderUsStocksView(rootEl, data, activeUsStockSort, handleUsStockSortChange);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">미국 주식 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function handleUsStockSortChange(nextSort) {
+      activeUsStockSort = nextSort;
+      const cached = cachedUsStocks[nextSort];
+      if (cached) {
+        renderUsStocksView(rootEl, cached, activeUsStockSort, handleUsStockSortChange);
+      } else {
+        loadUsStocks(nextSort);
+      }
+    }
+
+    async function loadKrStocks(sortKey = activeKrStockSort) {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">국내 주식 목록을 불러오는 중입니다...</div>`;
+      try {
+        const data = await fetchKrStocks(sortKey);
+        cachedKrStocks[sortKey] = data;
+        if (activeMenu === 'kr-stock' && activeKrStockSort === sortKey) {
+          renderKrStocksView(rootEl, data, activeKrStockSort, handleKrStockSortChange);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">국내 주식 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function handleKrStockSortChange(nextSort) {
+      activeKrStockSort = nextSort;
+      const cached = cachedKrStocks[nextSort];
+      if (cached) {
+        renderKrStocksView(rootEl, cached, activeKrStockSort, handleKrStockSortChange);
+      } else {
+        loadKrStocks(nextSort);
+      }
+    }
+
+    async function loadUsEtfs(sortKey = activeUsEtfSort) {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">미국 ETF 목록을 불러오는 중입니다...</div>`;
+      try {
+        const data = await fetchUsEtfs(sortKey);
+        cachedUsEtfs[sortKey] = data;
+        if (activeMenu === 'us-etf' && activeUsEtfSort === sortKey) {
+          renderUsEtfsView(rootEl, data, activeUsEtfSort, handleUsEtfSortChange);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">미국 ETF 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function handleUsEtfSortChange(nextSort) {
+      activeUsEtfSort = nextSort;
+      const cached = cachedUsEtfs[nextSort];
+      if (cached) {
+        renderUsEtfsView(rootEl, cached, activeUsEtfSort, handleUsEtfSortChange);
+      } else {
+        loadUsEtfs(nextSort);
+      }
+    }
+
+    async function loadKrEtfs(sortKey = activeKrEtfSort) {
+      refreshBtn.classList.add('loading');
+      refreshBtn.disabled = true;
+      rootEl.innerHTML = `<div class="state-banner">국내 ETF 목록을 불러오는 중입니다...</div>`;
+      try {
+        const data = await fetchKrEtfs(sortKey);
+        cachedKrEtfs[sortKey] = data;
+        if (activeMenu === 'kr-etf' && activeKrEtfSort === sortKey) {
+          renderKrEtfsView(rootEl, data, activeKrEtfSort, handleKrEtfSortChange);
+        }
+        lastUpdatedEl.textContent = new Date().toTimeString().slice(0, 8);
+      } catch (err) {
+        rootEl.innerHTML = `<div class="state-banner">국내 ETF 로드 실패: ${err.message}</div>`;
+        lastUpdatedEl.textContent = '오류';
+      } finally {
+        refreshBtn.classList.remove('loading');
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function handleKrEtfSortChange(nextSort) {
+      activeKrEtfSort = nextSort;
+      const cached = cachedKrEtfs[nextSort];
+      if (cached) {
+        renderKrEtfsView(rootEl, cached, activeKrEtfSort, handleKrEtfSortChange);
+      } else {
+        loadKrEtfs(nextSort);
+      }
+    }
+
+    function handleCloseOverlay() {
+      destroyKrDetailChart();
+      destroyUsDetailChart();
+      closeDetailView(detailOverlay);
+    }
+
+    renderMenus();
+    applyThemeUI(getTheme());
+
+    document.getElementById('brandHomeLink')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (detailOverlay.classList.contains('open')) {
+        handleCloseOverlay();
+      }
+      selectMenu('index');
+    });
+
+    themeBtn.addEventListener('click', () => {
+      const next = getTheme() === 'dark' ? 'light' : 'dark';
+      applyThemeUI(next);
+    });
+    hamburgerBtn.addEventListener('click', () => {
+      setDrawerOpen(!mobileDrawer.classList.contains('open'));
+    });
+    refreshBtn.addEventListener('click', () => {
+      if (activeMenu === 'index') {
+        loadMarketIndex();
+      } else if (activeMenu === 'news') {
+        loadNews();
+      } else if (activeMenu === 'kr-dash') {
+        loadKrDashboard();
+      } else if (activeMenu === 'us-dash') {
+        loadUsDashboard();
+      } else if (activeMenu === 'kr-etf') {
+        loadKrEtfs(activeKrEtfSort);
+      } else if (activeMenu === 'kr-stock') {
+        loadKrStocks(activeKrStockSort);
+      } else if (activeMenu === 'us-etf') {
+        loadUsEtfs(activeUsEtfSort);
+      } else if (activeMenu === 'us-stock') {
+        loadUsStocks(activeUsStockSort);
+      }
+    });
+    detailOverlay.addEventListener('click', (e) => {
+      if (e.target === detailOverlay) {
+        handleCloseOverlay();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && detailOverlay.classList.contains('open')) {
+        handleCloseOverlay();
+      }
+    });
+
+    loadMarketIndex();
+  </script>
+</body>
+
+</html>
