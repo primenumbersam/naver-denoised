@@ -321,7 +321,7 @@ pub struct MarketIndexResponse {
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)")
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| e.to_string())
 }
@@ -1802,22 +1802,20 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
         if code.is_empty() {
             continue;
         }
-        let krx = row.get("krx");
-        let price = krx
-            .and_then(|k| parse_json_f64(k.get("currentPrice")))
+        let src = row.get("krx").unwrap_or(&row);
+        let price = parse_json_f64(src.get("currentPrice"))
             .map(|v| format_comma_i64(v.round() as i64))
             .unwrap_or_else(|| "-".to_string());
-        let change = krx
-            .and_then(|k| parse_json_f64(k.get("changePrice")))
+        let change = parse_json_f64(src.get("changePrice"))
             .map(|v| format_comma_i64(v.round() as i64))
             .unwrap_or_else(|| "0".to_string());
-        let ratio = krx
-            .and_then(|k| k.get("changeRate"))
+        let ratio = src
+            .get("changeRate")
             .and_then(|v| v.as_str())
             .unwrap_or("0")
             .to_string();
         let trend = movement_to_trend(
-            krx.and_then(|k| k.get("priceMovement"))
+            src.get("priceMovement")
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
         );
@@ -1843,7 +1841,7 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
             change,
             ratio,
             trend,
-            trading_value: format_krw_eok_jo(krx.and_then(|k| parse_json_f64(k.get("tradingValue")))),
+            trading_value: format_krw_eok_jo(parse_json_f64(src.get("tradingValue"))),
             market_cap: format_krw_eok_jo(parse_json_f64(row.get("totalNetAssets"))),
             category: row
                 .get("etfType")

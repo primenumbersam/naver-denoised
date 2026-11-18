@@ -17,7 +17,7 @@ PORT = int(os.environ.get("PORT", "8765"))
 SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Referer": "https://m.stock.naver.com/",
 }
 
@@ -842,9 +842,9 @@ def build_kr_etfs_payload(sort: str = "aumDesc"):
         code = str(row.get("itemCode") or "")
         if not code:
             continue
-        krx = row.get("krx") or {}
-        now_val = parse_float(krx.get("currentPrice"))
-        chg_val = parse_float(krx.get("changePrice"))
+        src = row.get("krx") or row
+        now_val = parse_float(src.get("currentPrice"))
+        chg_val = parse_float(src.get("changePrice"))
         price_str = f"{int(round(now_val)):,}" if now_val is not None else "-"
         change_str = f"{int(round(chg_val)):,}" if chg_val is not None else "0"
 
@@ -857,9 +857,9 @@ def build_kr_etfs_payload(sort: str = "aumDesc"):
             "logoUrl": extract_kr_etf_logo_url(item_name),
             "price": price_str,
             "change": change_str,
-            "ratio": str(krx.get("changeRate") or "0"),
-            "trend": movement_to_trend(krx.get("priceMovement") or ""),
-            "tradingValue": format_krw_eok_jo(krx.get("tradingValue")),
+            "ratio": str(src.get("changeRate") or "0"),
+            "trend": movement_to_trend(src.get("priceMovement") or ""),
+            "tradingValue": format_krw_eok_jo(src.get("tradingValue")),
             "marketCap": format_krw_eok_jo(row.get("totalNetAssets")),
             "category": row.get("etfType") or "-",
             "url": f"https://m.stock.naver.com/domestic/stock/{code}/",
