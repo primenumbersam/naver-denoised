@@ -46,12 +46,13 @@ function mountSparkline(container, item) {
   const lineColor = getTrendColor(item.trend, colors);
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || 260,
-    height: 110,
+    height: 130,
+    localization: { dateFormat: 'MM-dd-yyyy' },
     layout: { background: { color: 'transparent' }, textColor: colors.textColor, fontSize: 10, attributionLogo: false },
     grid: { vertLines: { visible: false }, horzLines: { color: colors.gridColor } },
     rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.15 } },
-    timeScale: { borderVisible: false, visible: false },
-    crosshair: { vertLine: { labelVisible: false } },
+    timeScale: { borderVisible: false, visible: true },
+    crosshair: { vertLine: { labelVisible: true } },
     handleScroll: false,
     handleScale: false,
   });
@@ -84,6 +85,7 @@ function mountCandlestick(container, points) {
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || 680,
     height: 280,
+    localization: { dateFormat: 'MM-dd-yyyy' },
     layout: { background: { color: 'transparent' }, textColor: colors.textColor, fontSize: 12, attributionLogo: false },
     grid: {
       vertLines: { visible: true, color: colors.gridColor },
@@ -164,8 +166,27 @@ export function updateUsChartsTheme() {
 
 function renderOhlcvTable(container, points) {
   if (!container || !Array.isArray(points) || points.length === 0) return;
-  const recent = [...points].reverse().slice(0, 60);
   const fmt = (n) => (typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '-');
+  const formatChange = (cur, prev) => {
+    if (!prev || typeof cur?.close !== 'number' || typeof prev.close !== 'number' || prev.close === 0) {
+      return { cls: '', text: '-' };
+    }
+    const diff = cur.close - prev.close;
+    const pct = (diff / prev.close) * 100;
+    if (Math.abs(diff) < 1e-9) {
+      return { cls: '', text: '0 (0.00%)' };
+    }
+    const sign = diff > 0 ? '+' : '';
+    const cls = diff > 0 ? 'val-up' : 'val-down';
+    return {
+      cls,
+      text: `${sign}${diff.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${sign}${pct.toFixed(2)}%)`,
+    };
+  };
+  const recent = points
+    .map((p, idx) => ({ p, change: formatChange(p, idx > 0 ? points[idx - 1] : null) }))
+    .reverse()
+    .slice(0, 60);
   container.innerHTML = `
     <div class="detail-table-wrap">
       <table class="detail-table">
@@ -173,6 +194,7 @@ function renderOhlcvTable(container, points) {
           <tr>
             <th>일자</th>
             <th>종가</th>
+            <th>직전대비</th>
             <th>시가</th>
             <th>고가</th>
             <th>저가</th>
@@ -181,10 +203,11 @@ function renderOhlcvTable(container, points) {
         <tbody>
           ${recent
             .map(
-              (p) => `
+              ({ p, change }) => `
             <tr>
               <td>${p.time}</td>
               <td>${fmt(p.close)}</td>
+              <td class="${change.cls}">${change.text}</td>
               <td>${fmt(p.open)}</td>
               <td>${fmt(p.high)}</td>
               <td>${fmt(p.low)}</td>

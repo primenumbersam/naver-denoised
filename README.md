@@ -65,6 +65,8 @@
   `https://stock.naver.com/api/domestic/market/trendDeposit`
 - **3대 지수 기본 시세 (현재가 및 등락):**
   `https://m.stock.naver.com/api/index/{KOSPI/KOSDAQ/FUT}/basic`
+- **3대 지수 1일 1분봉 차트 (카드 스파크라인 & 모달 1분봉):**
+  `https://api.stock.naver.com/chart/domestic/index/{KOSPI/KOSDAQ/FUT}/minute`
 - **3대 지수 캔들 차트 (1년 일봉 / 3년 주봉 / 10년 월봉):**
   `https://api.stock.naver.com/chart/domestic/index/{KOSPI/KOSDAQ/FUT}/{day/week/month}?startDateTime=...&endDateTime=...`
 - **코스피/코스닥 투자정보 (투자자·프로그램·등락종목):**

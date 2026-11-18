@@ -62,7 +62,8 @@ function mountChart(container, item, isDetail = false, pointsOverride = null, is
 
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || (isDetail ? 680 : 260),
-    height: isDetail ? 260 : 110,
+    height: isDetail ? 260 : 130,
+    localization: { dateFormat: 'MM-dd-yyyy' },
     layout: {
       background: { color: 'transparent' },
       textColor: colors.textColor,
@@ -79,12 +80,12 @@ function mountChart(container, item, isDetail = false, pointsOverride = null, is
     },
     timeScale: {
       borderVisible: false,
-      visible: isDetail,
+      visible: true,
       timeVisible: isIntraday,
       secondsVisible: false,
     },
     crosshair: {
-      vertLine: { labelVisible: isDetail },
+      vertLine: { labelVisible: true },
     },
     handleScroll: isDetail,
     handleScale: isDetail,
@@ -162,10 +163,33 @@ function renderDetailTable(container, points, unit, isIntraday) {
     return;
   }
 
-  const recent = [...points].reverse().slice(0, 60);
-  const hasRangeHL = recent.some((pt) => pt.high != null && pt.low != null);
-  const unitLabel = unit ? ` (${unit})` : '';
   const fmt = (n) => (typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '-');
+  const formatDiff = (curVal, prevVal) => {
+    if (typeof curVal !== 'number' || typeof prevVal !== 'number' || prevVal === 0) {
+      return { cls: '', text: '-' };
+    }
+    const diff = curVal - prevVal;
+    const pct = (diff / prevVal) * 100;
+    if (Math.abs(diff) < 1e-9) {
+      return { cls: '', text: '0 (0.00%)' };
+    }
+    const sign = diff > 0 ? '+' : '';
+    const cls = diff > 0 ? 'val-up' : 'val-down';
+    return {
+      cls,
+      text: `${sign}${diff.toLocaleString(undefined, { maximumFractionDigits: 4 })} (${sign}${pct.toFixed(2)}%)`,
+    };
+  };
+
+  const recent = points
+    .map((pt, idx) => ({
+      pt,
+      change: formatDiff(pt?.value, idx > 0 ? points[idx - 1]?.value : null),
+    }))
+    .reverse()
+    .slice(0, 60);
+  const hasRangeHL = recent.some(({ pt }) => pt.high != null && pt.low != null);
+  const unitLabel = unit ? ` (${unit})` : '';
 
   container.innerHTML = `
     <div class="detail-table-wrap">
@@ -174,16 +198,18 @@ function renderDetailTable(container, points, unit, isIntraday) {
           <tr>
             <th>${isIntraday ? '시각' : '일자'}</th>
             <th>${isIntraday ? '가격' : '종가'}${unitLabel}</th>
+            <th>직전대비</th>
             ${hasRangeHL ? `<th>고가</th><th>저가</th>` : ''}
           </tr>
         </thead>
         <tbody>
           ${recent
             .map(
-              (pt) => `
+              ({ pt, change }) => `
             <tr>
               <td>${pt.label || pt.time}</td>
               <td>${fmt(pt.value)}</td>
+              <td class="${change.cls}">${change.text}</td>
               ${hasRangeHL ? `<td>${fmt(pt.high)}</td><td>${fmt(pt.low)}</td>` : ''}
             </tr>
           `

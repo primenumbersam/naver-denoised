@@ -1,6 +1,7 @@
 import { fetchKrIndexChart } from '../api.js';
 
 const KR_PERIODS = [
+  { key: 'minute', label: '1일(1분)' },
   { key: 'day', label: '1년 일봉' },
   { key: 'week', label: '3년 주봉' },
   { key: 'month', label: '10년 월봉' },
@@ -66,16 +67,18 @@ function mountSparkline(container, item) {
   if (!window.LightweightCharts || !Array.isArray(item.history) || item.history.length === 0) {
     return;
   }
+  const isIntraday = typeof item.history[0]?.time === 'number';
   const colors = getColors();
   const lineColor = getTrendColor(item.trend, colors);
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || 260,
-    height: 110,
+    height: 130,
+    localization: { dateFormat: 'MM-dd-yyyy' },
     layout: { background: { color: 'transparent' }, textColor: colors.textColor, fontSize: 10, attributionLogo: false },
     grid: { vertLines: { visible: false }, horzLines: { color: colors.gridColor } },
     rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.15 } },
-    timeScale: { borderVisible: false, visible: false },
-    crosshair: { vertLine: { labelVisible: false } },
+    timeScale: { borderVisible: false, visible: true, timeVisible: isIntraday, secondsVisible: false },
+    crosshair: { vertLine: { labelVisible: true } },
     handleScroll: false,
     handleScale: false,
   });
@@ -104,17 +107,19 @@ function mountCandlestick(container, points) {
   if (!window.LightweightCharts || !Array.isArray(points) || points.length === 0) {
     return;
   }
+  const isIntraday = typeof points[0]?.time === 'number';
   const colors = getColors();
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || 680,
     height: 280,
+    localization: { dateFormat: 'MM-dd-yyyy' },
     layout: { background: { color: 'transparent' }, textColor: colors.textColor, fontSize: 12, attributionLogo: false },
     grid: {
       vertLines: { visible: true, color: colors.gridColor },
       horzLines: { color: colors.gridColor },
     },
     rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.12 } },
-    timeScale: { borderVisible: false, visible: true },
+    timeScale: { borderVisible: false, visible: true, timeVisible: isIntraday, secondsVisible: false },
   });
 
   const series = chart.addCandlestickSeries({
@@ -186,17 +191,69 @@ export function updateKrChartsTheme() {
   }
 }
 
+function formatDiffCell(curClose, prevClose) {
+  if (typeof curClose !== 'number' || typeof prevClose !== 'number' || prevClose === 0) {
+    return { cls: '', text: '-' };
+  }
+  const diff = curClose - prevClose;
+  const pct = (diff / prevClose) * 100;
+  if (Math.abs(diff) < 1e-9) {
+    return { cls: '', text: '0 (0.00%)' };
+  }
+  const sign = diff > 0 ? '+' : '';
+  const cls = diff > 0 ? 'val-up' : 'val-down';
+  return {
+    cls,
+    text: `${sign}${diff.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${sign}${pct.toFixed(2)}%)`,
+  };
+}
+
+function buildDailyCloseMap(points) {
+  const map = new Map();
+  if (!Array.isArray(points)) return map;
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    if (typeof p?.time === 'string' && typeof p.close === 'number') {
+      const prev = i > 0 ? points[i - 1] : null;
+      map.set(p.time, { close: p.close, prevClose: prev?.close ?? null });
+    }
+  }
+  return map;
+}
+
+function buildMinuteCloseMap(points) {
+  const map = new Map();
+  if (!Array.isArray(points)) return map;
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    const key = p?.label;
+    if (typeof key === 'string' && typeof p.close === 'number') {
+      const prev = i > 0 ? points[i - 1] : null;
+      map.set(key, { close: p.close, prevClose: prev?.close ?? null });
+    }
+  }
+  return map;
+}
+
 function renderOhlcvTable(container, points) {
   if (!container || !Array.isArray(points) || points.length === 0) return;
-  const recent = [...points].reverse().slice(0, 60);
+  const isIntraday = typeof points[0]?.time === 'number';
   const fmt = (n) => (typeof n === 'number' ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '-');
+  const recent = points
+    .map((p, idx) => ({
+      p,
+      change: formatDiffCell(p?.close, idx > 0 ? points[idx - 1]?.close : null),
+    }))
+    .reverse()
+    .slice(0, 60);
   container.innerHTML = `
     <div class="detail-table-wrap">
       <table class="detail-table">
         <thead>
           <tr>
-            <th>일자</th>
+            <th>${isIntraday ? '일시' : '일자'}</th>
             <th>종가</th>
+            <th>직전대비</th>
             <th>시가</th>
             <th>고가</th>
             <th>저가</th>
@@ -205,10 +262,11 @@ function renderOhlcvTable(container, points) {
         <tbody>
           ${recent
             .map(
-              (p) => `
+              ({ p, change }) => `
             <tr>
-              <td>${p.time}</td>
+              <td>${p.label || p.time}</td>
               <td>${fmt(p.close)}</td>
+              <td class="${change.cls}">${change.text}</td>
               <td>${fmt(p.open)}</td>
               <td>${fmt(p.high)}</td>
               <td>${fmt(p.low)}</td>
@@ -226,7 +284,7 @@ function openKrDetailView(overlayEl, item) {
   destroyKrDetailChart();
   const datePart = item.tradedAt ? item.tradedAt.slice(0, 16).replace('T', ' ') : '-';
   const tabsHtml = KR_PERIODS.map(
-    (p) => `<button type="button" class="chart-tab${p.key === 'day' ? ' active' : ''}" data-period="${p.key}">${p.label}</button>`
+    (p) => `<button type="button" class="chart-tab${p.key === 'minute' ? ' active' : ''}" data-period="${p.key}">${p.label}</button>`
   ).join('');
 
   overlayEl.innerHTML = `
@@ -290,7 +348,7 @@ function openKrDetailView(overlayEl, item) {
 
     let data = krChartCache.get(cacheKey);
     if (!data) {
-      if (periodKey === 'day' && Array.isArray(item.history) && item.history.length > 0) {
+      if (periodKey === 'minute' && Array.isArray(item.history) && item.history.length > 0) {
         data = { points: item.history };
         krChartCache.set(cacheKey, data);
       } else {
@@ -317,7 +375,7 @@ function openKrDetailView(overlayEl, item) {
     }
   }
 
-  requestAnimationFrame(() => loadPeriod('day'));
+  requestAnimationFrame(() => loadPeriod('minute'));
   overlayEl.querySelectorAll('.chart-tab').forEach((btn) => {
     btn.addEventListener('click', () => loadPeriod(btn.dataset.period));
   });
@@ -375,7 +433,7 @@ function buildIntegrationBox(integration) {
   return rows.length > 0 ? `<div class="integ-box">${rows.join('')}</div>` : '';
 }
 
-function renderInvestorSection(investorTrend) {
+function renderInvestorSection(investorTrend, kospiItem) {
   const section = document.createElement('section');
   section.innerHTML = `
     <div class="section-header">
@@ -393,6 +451,8 @@ function renderInvestorSection(investorTrend) {
         <thead>
           <tr>
             <th>${activeInvestorTab === 'time' ? '시각' : '일자'}</th>
+            <th>코스피 종가</th>
+            <th>직전대비</th>
             <th>개인</th>
             <th>외국인</th>
             <th>기관계</th>
@@ -408,6 +468,8 @@ function renderInvestorSection(investorTrend) {
 
   const tbody = section.querySelector('tbody');
   const theadRow = section.querySelector('thead tr th:first-child');
+  let dailyMap = new Map();
+  const minuteMap = buildMinuteCloseMap(kospiItem?.history);
 
   function fillRows(kind) {
     activeInvestorTab = kind;
@@ -415,10 +477,16 @@ function renderInvestorSection(investorTrend) {
     section.querySelectorAll('.chart-tab').forEach((b) => b.classList.toggle('active', b.dataset.kind === kind));
     const rows = investorTrend?.[kind] || [];
     tbody.innerHTML = rows
-      .map(
-        (r) => `
+      .map((r) => {
+        const key = kind === 'time' ? `${r.bizdate} ${r.time || ''}`.trim() : r.bizdate;
+        const matched = kind === 'time' ? minuteMap.get(key) : dailyMap.get(key);
+        const closeText = matched ? fmtNum(matched.close) : '-';
+        const change = matched ? formatDiffCell(matched.close, matched.prevClose) : { cls: '', text: '-' };
+        return `
       <tr>
         <td>${kind === 'time' ? `${r.bizdate.slice(5)} ${r.time || ''}` : r.bizdate}</td>
+        <td>${closeText}</td>
+        <td class="${change.cls}">${change.text}</td>
         <td class="${signedClass(r.personal)}">${fmtSignedInt(r.personal)}</td>
         <td class="${signedClass(r.foreign)}">${fmtSignedInt(r.foreign)}</td>
         <td class="${signedClass(r.institution)}">${fmtSignedInt(r.institution)}</td>
@@ -426,8 +494,8 @@ function renderInvestorSection(investorTrend) {
         <td class="${signedClass(r.trust)}">${fmtSignedInt(r.trust)}</td>
         <td class="${signedClass(r.pension)}">${fmtSignedInt(r.pension)}</td>
       </tr>
-    `
-      )
+    `;
+      })
       .join('');
   }
 
@@ -436,6 +504,12 @@ function renderInvestorSection(investorTrend) {
   });
 
   fillRows(activeInvestorTab);
+  section._updateKospiMaps = (nextDailyMap) => {
+    dailyMap = nextDailyMap;
+    if (section.isConnected) {
+      fillRows(activeInvestorTab);
+    }
+  };
   return section;
 }
 
@@ -454,6 +528,8 @@ function renderDepositSection(depositTrend) {
         <thead>
           <tr>
             <th>일자</th>
+            <th>코스피 종가</th>
+            <th>전일대비</th>
             <th>투자자예탁금 (전일비)</th>
             <th>신용거래융자 (전일비)</th>
             <th>주식형 수익증권</th>
@@ -461,25 +537,41 @@ function renderDepositSection(depositTrend) {
             <th>혼합형 수익증권</th>
           </tr>
         </thead>
-        <tbody>
-          ${(depositTrend || [])
-            .map(
-              (r) => `
+        <tbody></tbody>
+      </table>
+    </div>
+  `;
+
+  const tbody = section.querySelector('tbody');
+
+  function fillRows(dailyMap) {
+    tbody.innerHTML = (depositTrend || [])
+      .map((r) => {
+        const matched = dailyMap.get(r.bizdate);
+        const closeText = matched ? fmtNum(matched.close) : '-';
+        const change = matched ? formatDiffCell(matched.close, matched.prevClose) : { cls: '', text: '-' };
+        return `
             <tr>
               <td>${r.bizdate}</td>
+              <td>${closeText}</td>
+              <td class="${change.cls}">${change.text}</td>
               <td>${fmtNum(r.customerDeposit)} <span class="${signedClass(r.customerDepositDiff)}">(${fmtSignedInt(r.customerDepositDiff)})</span></td>
               <td>${fmtNum(r.creditLoan)} <span class="${signedClass(r.creditLoanDiff)}">(${fmtSignedInt(r.creditLoanDiff)})</span></td>
               <td>${fmtNum(r.stockFund)} <span class="${signedClass(r.stockFundDiff)}">(${fmtSignedInt(r.stockFundDiff)})</span></td>
               <td>${fmtNum(r.bondFund)} <span class="${signedClass(r.bondFundDiff)}">(${fmtSignedInt(r.bondFundDiff)})</span></td>
               <td>${fmtNum(r.mixedFund)} <span class="${signedClass(r.mixedFundDiff)}">(${fmtSignedInt(r.mixedFundDiff)})</span></td>
             </tr>
-          `
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>
-  `;
+          `;
+      })
+      .join('');
+  }
+
+  fillRows(new Map());
+  section._updateKospiMap = (dailyMap) => {
+    if (section.isConnected) {
+      fillRows(dailyMap);
+    }
+  };
   return section;
 }
 
@@ -529,9 +621,31 @@ export function renderKrDashboard(rootEl, overlayEl, data) {
     grid.appendChild(card);
   }
 
+  const kospiItem = (data?.indices || []).find((item) => item.code === 'KOSPI') || null;
+  const investorSection = renderInvestorSection(data?.investorTrend, kospiItem);
+  const depositSection = renderDepositSection(data?.depositTrend);
+
   rootEl.appendChild(idxSection);
-  rootEl.appendChild(renderInvestorSection(data?.investorTrend));
-  rootEl.appendChild(renderDepositSection(data?.depositTrend));
+  rootEl.appendChild(investorSection);
+  rootEl.appendChild(depositSection);
+
+  const applyKospiDayData = (dayData) => {
+    const dailyMap = buildDailyCloseMap(dayData?.points || []);
+    investorSection._updateKospiMaps(dailyMap);
+    depositSection._updateKospiMap(dailyMap);
+  };
+
+  const cachedKospiDay = krChartCache.get('KOSPI:day');
+  if (cachedKospiDay) {
+    applyKospiDayData(cachedKospiDay);
+  } else {
+    fetchKrIndexChart('KOSPI', 'day')
+      .then((dayData) => {
+        krChartCache.set('KOSPI:day', dayData);
+        applyKospiDayData(dayData);
+      })
+      .catch((err) => console.error('KOSPI daily chart fetch failed:', err));
+  }
 
   if (window.lucide) {
     window.lucide.createIcons();

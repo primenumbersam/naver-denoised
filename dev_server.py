@@ -328,6 +328,33 @@ def build_news_feed_payload():
 
 def build_kr_index_chart_payload(code: str, period: str = "day"):
     period_norm = (period or "day").lower()
+    if period_norm == "minute":
+        url = f"https://api.stock.naver.com/chart/domestic/index/{urllib.parse.quote(code)}/minute"
+        arr = fetch_json(url)
+        dedup = {}
+        if isinstance(arr, list):
+            for row in arr:
+                ts, label = parse_yyyymmddhhmmss(row.get("localDateTime") or "")
+                c = parse_float(row.get("currentPrice"))
+                if c is None:
+                    c = parse_float(row.get("closePrice"))
+                o = parse_float(row.get("openPrice"))
+                h = parse_float(row.get("highPrice"))
+                l = parse_float(row.get("lowPrice"))
+                v = parse_float(row.get("accumulatedTradingVolume"))
+                if ts is not None and c is not None:
+                    dedup[ts] = {
+                        "time": ts,
+                        "label": label,
+                        "open": o if o is not None else c,
+                        "high": h if h is not None else c,
+                        "low": l if l is not None else c,
+                        "close": c,
+                        "volume": int(v) if v is not None else 0,
+                    }
+        points = [dedup[k] for k in sorted(dedup.keys())]
+        return {"code": code, "period": period_norm, "points": points}
+
     if period_norm not in ("day", "week", "month"):
         raise ValueError(f"Unsupported period: {period}")
     days = {"day": 365, "week": 365 * 3, "month": 365 * 10}[period_norm]
@@ -375,7 +402,7 @@ def fetch_kr_index_card(code: str):
         except Exception as exc:
             print(f"[WARN] integration failed ({code}): {exc}")
 
-    chart_payload = build_kr_index_chart_payload(code, "day")
+    chart_payload = build_kr_index_chart_payload(code, "minute")
     return {
         "code": code,
         "name": basic.get("stockName") or code,

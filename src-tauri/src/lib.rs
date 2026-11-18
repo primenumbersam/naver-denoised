@@ -74,7 +74,9 @@ pub struct NewsFeedResponse {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct OhlcvPoint {
-    pub time: String,
+    pub time: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub open: f64,
     pub high: f64,
     pub low: f64,
@@ -891,6 +893,45 @@ async fn fetch_kr_index_chart_inner(
     period: &str,
 ) -> Result<KrIndexChartResponse, String> {
     let period_norm = period.to_lowercase();
+    if period_norm == "minute" {
+        let url = format!("https://api.stock.naver.com/chart/domestic/index/{}/minute", code);
+        let json = fetch_json(client, &url).await?;
+        let mut map: BTreeMap<i64, OhlcvPoint> = BTreeMap::new();
+        if let Some(arr) = json.as_array() {
+            for row in arr {
+                let parsed = row
+                    .get("localDateTime")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_yyyymmddhhmmss);
+                let close = parse_json_f64(row.get("currentPrice"))
+                    .or_else(|| parse_json_f64(row.get("closePrice")));
+                if let (Some((ts, label)), Some(c)) = (parsed, close) {
+                    let open = parse_json_f64(row.get("openPrice")).unwrap_or(c);
+                    let high = parse_json_f64(row.get("highPrice")).unwrap_or(c);
+                    let low = parse_json_f64(row.get("lowPrice")).unwrap_or(c);
+                    let volume = parse_json_f64(row.get("accumulatedTradingVolume")).unwrap_or(0.0) as i64;
+                    map.insert(
+                        ts,
+                        OhlcvPoint {
+                            time: Value::from(ts),
+                            label: Some(label),
+                            open,
+                            high,
+                            low,
+                            close: c,
+                            volume,
+                        },
+                    );
+                }
+            }
+        }
+        return Ok(KrIndexChartResponse {
+            code: code.to_string(),
+            period: period_norm,
+            points: map.into_values().collect(),
+        });
+    }
+
     let days = match period_norm.as_str() {
         "day" => 365,
         "week" => 365 * 3,
@@ -916,7 +957,8 @@ async fn fetch_kr_index_chart_inner(
                 map.insert(
                     time.clone(),
                     OhlcvPoint {
-                        time,
+                        time: Value::String(time),
+                        label: None,
                         open,
                         high,
                         low,
@@ -957,7 +999,7 @@ async fn fetch_kr_index_card(client: &reqwest::Client, code: &str) -> Result<KrI
         None
     };
 
-    let chart = fetch_kr_index_chart_inner(client, code, "day").await?;
+    let chart = fetch_kr_index_chart_inner(client, code, "minute").await?;
     Ok(KrIndexCard {
         code: code.to_string(),
         name: basic.get("stockName").and_then(|v| v.as_str()).unwrap_or(code).to_string(),
@@ -1131,7 +1173,8 @@ async fn fetch_us_chart_inner(
                 map.insert(
                     time.clone(),
                     OhlcvPoint {
-                        time,
+                        time: Value::String(time),
+                        label: None,
                         open,
                         high,
                         low,
