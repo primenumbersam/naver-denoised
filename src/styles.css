@@ -173,6 +173,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 12px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
@@ -182,14 +183,22 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: 15px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .section-title svg {
   width: 17px;
   height: 17px;
   color: var(--accent);
+  flex-shrink: 0;
+}
+
+.section-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section-count {
@@ -554,6 +563,7 @@ body {
 
 .chart-tabs {
   display: inline-flex;
+  flex-shrink: 0;
   gap: 4px;
   padding: 3px;
   border-radius: 8px;
@@ -571,6 +581,7 @@ body {
   padding: 5px 11px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
@@ -615,6 +626,21 @@ body {
 @media (max-width: 640px) {
   .status-text {
     display: none;
+  }
+
+  .section-title {
+    font-size: 13.5px;
+    gap: 6px;
+  }
+
+  .section-title svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .chart-tab {
+    font-size: 11px;
+    padding: 4px 8px;
   }
 
   .cards-grid {

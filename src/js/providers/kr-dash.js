@@ -261,8 +261,8 @@ function renderOhlcvTable(container, points) {
         </thead>
         <tbody>
           ${recent
-            .map(
-              ({ p, change }) => `
+      .map(
+        ({ p, change }) => `
             <tr>
               <td>${p.label || p.time}</td>
               <td>${fmt(p.close)}</td>
@@ -272,8 +272,8 @@ function renderOhlcvTable(container, points) {
               <td>${fmt(p.low)}</td>
             </tr>
           `
-            )
-            .join('')}
+      )
+      .join('')}
         </tbody>
       </table>
     </div>
@@ -439,7 +439,7 @@ function renderInvestorSection(investorTrend, kospiItem) {
     <div class="section-header">
       <div class="section-title">
         <i data-lucide="users"></i>
-        <span>투자자별 매매 동향 (KRX 코스피 · 억원)</span>
+        <span>투자자별 매매동향 (코스피·억원)</span>
       </div>
       <div class="chart-tabs">
         <button type="button" class="chart-tab${activeInvestorTab === 'daily' ? ' active' : ''}" data-kind="daily">일자별</button>
@@ -584,9 +584,9 @@ export function renderKrDashboard(rootEl, overlayEl, data) {
     <div class="section-header">
       <div class="section-title">
         <i data-lucide="bar-chart-3"></i>
-        <span>국내 주요 지수 (KOSPI · KOSDAQ · 선물)</span>
+        <span>국내 주요 지수 (KOSPI·KOSDAQ·선물)</span>
       </div>
-      <span class="section-count">${(data?.indices || []).length}개 지수</span>
+      <span class="section-count">${(data?.indices || []).length}개</span>
     </div>
     <div class="cards-grid"></div>
   `;
