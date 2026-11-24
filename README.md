@@ -10,9 +10,10 @@
 
 ## 2. Tech Stack
 - **Core Framework:** `Tauri v2` (`src-tauri/`) + `Python 3` Dev Proxy (`dev_server.py`)
-- **Backend (`src-tauri/src/lib.rs`):** `Rust` (2021 Edition), `reqwest` (`rustls-tls`, `default-features = false`), `tokio`, `serde`
+- **Backend (`src-tauri/src/lib.rs`):** `Rust` (2021 Edition), `reqwest` (`rustls-tls`, `default-features = false`), `tokio` (`time`, `macros`, `sync`, `rt`), `serde`, `tauri-plugin-opener`
   - Android 크로스 컴파일 시 `openssl-sys` 의존성 충돌을 방지하기 위해 `reqwest`의 `default-tls`를 비활성화하고 순수 `rustls-tls`를 사용한다.
-  - 11개의 `#[tauri::command]` 함수는 `mod commands` 네임스페이스로 분리되어 Tauri v2 매크로와 충돌 없이 컴파일된다.
+  - `stock.naver.com` 모바일 리다이렉트(404) 방지를 위해 데스크탑 Chrome `User-Agent`를 사용한다.
+  - `#[tauri::command]` 함수들은 `mod commands` 네임스페이스로 분리되어 Tauri v2 매크로와 충돌 없이 컴파일된다.
 - **Frontend (`src/`):**
   - Zero-build ES Modules (`HTML5`, `CSS3`, `Vanilla JS ES2022+`)
   - Charts: `TradingView Lightweight Charts v4.2.0` (`attributionLogo: false`, Area & Candlestick)
@@ -37,14 +38,17 @@
     - 3개월/1년/5년: `GET https://m.stock.naver.com/front-api/chart/marketIndex/exchangeRate/period?currency={USD|EUR|JPY}&bankType=hana&periodType={month|year}&range={3|1|5}`
   - 그 외(`.DXY`, 국채, 에너지, 금속):
     - `GET https://m.stock.naver.com/front-api/chart/pricesByPeriod?reutersCode={code}&category={category}&chartInfoType={index|governmentBond|futures}&scriptChartType={day|areaMonthThree|areaYear|areaYearFive}`
+  - 업비트 가상자산(`KRW-USDT`, `USDT-BTC`):
+    - 현재가 & 10일 추이: `GET https://api.upbit.com/v1/ticker?markets={market}` / `GET https://api.upbit.com/v1/candles/days?market={market}&count=10`
+    - 모달 차트(`1일`/`3개월`/`1년`/`5년`): `https://api.upbit.com/v1/candles/{minutes/10|days|weeks|months}?market={market}&count=...`
 
 | 카테고리 (`category`) | 항목 | 코드 (`reutersCode`) | 비고 |
 |---|---|---|---|
 | `exchange` | 달러인덱스, 미국 USD, 유럽 EUR, 일본 JPY(100) | `.DXY`, `FX_USDKRW`, `FX_EURKRW`, `FX_JPYKRW` | 하나은행 고시환율(`FX_*`) 및 지수(`.DXY`) |
 | `bond` | 한국·미국 2/5/10/30년물 국채 | `KR2YT=RR`..`KR30YT=RR`, `US2YT=RR`..`US30YT=RR` | 일별 시세 및 기간별 차트 |
 | `standardInterest` | 한국, 미국, 유로, 일본 기준금리 | `KOR`, `USA`, `EUZ`, `JPN` | `nextReleaseDate`(다음 발표일) 추출 |
-| `energy` | WTI, 브렌트유, 두바이유 | `CLcv1`, `LCOcv1`, `DCBc1` | 선물 시세 및 설명 |
-| `metals` | 국제 금, 은, 구리 | `GCcv1`, `SIcv1`, `HGcv1` | 선물 시세 및 설명 |
+| `energy` | WTI, 브렌트유, 두바이유, 테더(USDT) | `CLcv1`, `LCOcv1`, `DCBc1`, `KRW-USDT` | 선물 시세 및 업비트 원화 마켓 시세 |
+| `metals` | 국제 금, 은, 구리, 비트코인(BTC) | `GCcv1`, `SIcv1`, `HGcv1`, `USDT-BTC` | 선물 시세 및 업비트 USDT 마켓 시세 |
 
 ### 3.2 Phase 2: 뉴스 & 경제동향 (`news.js`)
 - 각 카테고리별 최신 50개 목록만 수신하며 본문 크롤링 없이 원문 링크로 바로 이동한다.
@@ -57,10 +61,12 @@
 
 ### 3.3 Phase 3: 국내 동향 (`kr-dash.js`)
 - `stock.naver.com` 도메인 호출 시 `Referer: https://stock.naver.com/` 헤더 포함.
-- KRX `netAmounts`의 기관계 합계(`7000`)가 `0`으로 반환되는 경우를 보정해 기관 세부 코드(`1000`, `2000`, `3000`, `3100`, `4000`, `5000`, `6000`) 합산으로 기관계 순매수를 산출한다.
+- KRX `netAmounts`의 기관계 합계(`7000`)가 `0`으로 반환되는 경우를 보정해 기관 세부 코드(`1000`, `2000`, `3000`, `3100`, `4000`, `5000`, `6000`) 합산으로 기관계 순매수를 산출하고, `7100` 코드로 `기타법인`을 추출한다.
+- 투자자별 매매동향 표는 `시간별` 탭을 기본으로 표시하며 `startIdx` 기반 페이지네이션(최대 20페이지)을 지원한다. `시간별` 탭은 정규장(`09:00~15:35`) 레코드만 필터링한다.
+- 국내 주요 지수 섹션의 4번째 카드로 `연기금 순매수` 1분봉(`BaselineSeries`) 카드를 배치하며, 클릭 시 좌축 연기금 일별 순매수(히스토그램)·우축 코스피 지수(라인) Dual-Axis 1년 일봉 모달을 제공한다.
 
 - **투자자별 매매 동향 (시간별/일자별, KRX 코스피 억원 단위 환산):**
-  `https://stock.naver.com/api/domestic/market/trend/{time/daily}?stockExchangeType=KRX&marketType=KOSPI`
+  `https://stock.naver.com/api/domestic/market/trend/{time/daily}?stockExchangeType=KRX&marketType=KOSPI&startIdx={page-1}`
 - **증시자금동향 (예탁금/신용/수익증권, 최근 20영업일):**
   `https://stock.naver.com/api/domestic/market/trendDeposit`
 - **3대 지수 기본 시세 (현재가 및 등락):**
@@ -97,8 +103,9 @@
 
 - **부가 기능:**
   - 미국 주식/ETF는 `overMarketPriceInfo`를 파싱해 장외 개장 시 `현재가(Pre)` / `현재가(After)`와 정규장 `종가` 전환 스위치 지원.
+  - 미국 주식/ETF 모두 `https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={code}&size=1`과 `FX_USDKRW` 환율을 병렬 조회해 `N등록 평단가`(USD), `N등록 수익률`((표시 가격 - N등록 평단가) / N등록 평단가 × 100), `N등록 투자자` 열을 제공한다.
   - 국내 ETF 로고는 운용사 브랜드 접두사(`KODEX`, `TIGER`, `ACE`, `RISE`, `SOL` 등) 기반 `logo/etf/StockKRETF{BRAND}.svg` 매핑 적용.
-  - `kr-stock.js`, `kr-etf.js`, `us-etf.js` 테이블 헤더 클릭 오름차순/내림차순 정렬 지원.
+  - `kr-stock.js`, `kr-etf.js`, `us-stock.js`, `us-etf.js` 전 메뉴 테이블 헤더 클릭 오름차순/내림차순 정렬 지원.
 
 ## 4. Security & Permissions (`src-tauri/capabilities/`)
 - `capabilities/default.json` 허용 도메인:
