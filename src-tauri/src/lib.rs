@@ -118,6 +118,7 @@ pub struct InvestorTrendRow {
     pub financial: i64,
     pub trust: i64,
     pub pension: i64,
+    pub etc_corp: i64,
 }
 
 #[derive(Serialize)]
@@ -125,6 +126,24 @@ pub struct InvestorTrendRow {
 pub struct InvestorTrendSet {
     pub time: Vec<InvestorTrendRow>,
     pub daily: Vec<InvestorTrendRow>,
+    pub time_total_pages: usize,
+    pub daily_total_pages: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KrInvestorPageResponse {
+    pub kind: String,
+    pub page: usize,
+    pub total_pages: usize,
+    pub rows: Vec<InvestorTrendRow>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PensionDailyPoint {
+    pub time: String,
+    pub value: i64,
 }
 
 #[derive(Serialize, Clone)]
@@ -210,6 +229,8 @@ pub struct UsStockItem {
     pub over_market: Option<OverMarketInfo>,
     pub trading_value: String,
     pub market_cap: String,
+    pub avg_price_usd: String,
+    pub investor_count: Option<i64>,
     pub url: String,
 }
 
@@ -265,6 +286,8 @@ pub struct UsEtfItem {
     pub over_market: Option<OverMarketInfo>,
     pub trading_value: String,
     pub market_cap: String,
+    pub avg_price_usd: String,
+    pub investor_count: Option<i64>,
     pub url: String,
 }
 
@@ -495,6 +518,111 @@ async fn fetch_category_chunked(
     items
 }
 
+fn format_comma_f64(val: f64, decimals: usize) -> String {
+    let neg = val < 0.0;
+    let abs_str = format!("{:.*}", decimals, val.abs());
+    let mut parts = abs_str.splitn(2, '.');
+    let int_part = parts.next().unwrap_or("0");
+    let frac_part = parts.next();
+    let mut rev_int = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (idx, ch) in int_part.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            rev_int.push(',');
+        }
+        rev_int.push(ch);
+    }
+    let formatted_int: String = rev_int.chars().rev().collect();
+    let sign = if neg { "-" } else { "" };
+    match frac_part {
+        Some(f) if !f.is_empty() => format!("{}{}.{}", sign, formatted_int, f),
+        _ => format!("{}{}", sign, formatted_int),
+    }
+}
+
+async fn fetch_upbit_market_item(
+    client: &reqwest::Client,
+    category: &str,
+    market: &str,
+    name: &str,
+    unit: &str,
+    description: &str,
+) -> Option<MarketItem> {
+    let ticker_url = format!("https://api.upbit.com/v1/ticker?markets={}", market);
+    let candles_url = format!(
+        "https://api.upbit.com/v1/candles/days?market={}&count=10",
+        market
+    );
+    let (ticker_res, candles_res) = tokio::join!(
+        fetch_json_with_referer(client, &ticker_url, "https://upbit.com/"),
+        fetch_json_with_referer(client, &candles_url, "https://upbit.com/")
+    );
+    let ticker_arr = ticker_res.ok()?;
+    let t = ticker_arr.as_array()?.first()?;
+
+    let trade_price = parse_json_f64(t.get("trade_price"))?;
+    let signed_chg = parse_json_f64(t.get("signed_change_price")).unwrap_or(0.0);
+    let signed_rate = parse_json_f64(t.get("signed_change_rate")).unwrap_or(0.0) * 100.0;
+    let trend = match t.get("change").and_then(|v| v.as_str()).unwrap_or("") {
+        "RISE" => "RISING",
+        "FALL" => "FALLING",
+        _ => "UNCHANGED",
+    }
+    .to_string();
+
+    let d_kst = t.get("trade_date_kst").and_then(|v| v.as_str()).unwrap_or("");
+    let tm_kst = t.get("trade_time_kst").and_then(|v| v.as_str()).unwrap_or("");
+    let traded_at = if d_kst.len() == 8 && tm_kst.len() == 6 {
+        format!(
+            "{}-{}-{}T{}:{}:{}",
+            &d_kst[0..4],
+            &d_kst[4..6],
+            &d_kst[6..8],
+            &tm_kst[0..2],
+            &tm_kst[2..4],
+            &tm_kst[4..6]
+        )
+    } else {
+        String::new()
+    };
+
+    let mut hist_map: BTreeMap<String, f64> = BTreeMap::new();
+    if let Ok(c_json) = candles_res {
+        if let Some(arr) = c_json.as_array() {
+            for row in arr {
+                let dt = row
+                    .get("candle_date_time_kst")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if dt.len() >= 10 {
+                    if let Some(val) = parse_json_f64(row.get("trade_price")) {
+                        hist_map.insert(dt[..10].to_string(), val);
+                    }
+                }
+            }
+        }
+    }
+    let history = hist_map
+        .into_iter()
+        .map(|(time, value)| HistoryPoint { time, value })
+        .collect();
+
+    Some(MarketItem {
+        category: category.to_string(),
+        code: market.to_string(),
+        name: name.to_string(),
+        price: format_comma_f64(trade_price, 2),
+        change: format_comma_f64(signed_chg, 2),
+        ratio: format!("{:.2}", signed_rate),
+        trend,
+        unit: unit.to_string(),
+        traded_at,
+        market_status: "24H".to_string(),
+        next_release_date: None,
+        description: Some(description.to_string()),
+        history,
+    })
+}
+
 #[tauri::command]
 pub async fn fetch_market_index() -> Result<MarketIndexResponse, String> {
     let client = build_client()?;
@@ -512,8 +640,32 @@ pub async fn fetch_market_index() -> Result<MarketIndexResponse, String> {
     let bond = fetch_category_chunked(&client, "bond", &bond_codes, true).await;
     let standard_interest =
         fetch_category_chunked(&client, "standardInterest", &interest_codes, false).await;
-    let energy = fetch_category_chunked(&client, "energy", &energy_codes, true).await;
-    let metals = fetch_category_chunked(&client, "metals", &metals_codes, true).await;
+    let mut energy = fetch_category_chunked(&client, "energy", &energy_codes, true).await;
+    let mut metals = fetch_category_chunked(&client, "metals", &metals_codes, true).await;
+    let (usdt_item, btc_item) = tokio::join!(
+        fetch_upbit_market_item(
+            &client,
+            "energy",
+            "KRW-USDT",
+            "테더 (USDT)",
+            "KRW",
+            "업비트 원화 마켓 기준 테더(USDT) 시세입니다."
+        ),
+        fetch_upbit_market_item(
+            &client,
+            "metals",
+            "USDT-BTC",
+            "비트코인 (BTC)",
+            "USDT",
+            "업비트 USDT 마켓 기준 비트코인(BTC) 시세입니다."
+        )
+    );
+    if let Some(item) = usdt_item {
+        energy.push(item);
+    }
+    if let Some(item) = btc_item {
+        metals.push(item);
+    }
 
     Ok(MarketIndexResponse {
         categories: MarketCategories {
@@ -580,6 +732,68 @@ pub async fn fetch_market_index_chart(
         "3M" | "1Y" | "5Y" => false,
         _ => return Err(format!("Unsupported range: {}", range)),
     };
+
+    if code == "KRW-USDT" || code == "USDT-BTC" {
+        let upbit_url = match range_norm.as_str() {
+            "1D" => format!("https://api.upbit.com/v1/candles/minutes/10?market={}&count=144", code),
+            "3M" => format!("https://api.upbit.com/v1/candles/days?market={}&count=90", code),
+            "1Y" => format!("https://api.upbit.com/v1/candles/weeks?market={}&count=52", code),
+            "5Y" => format!("https://api.upbit.com/v1/candles/months?market={}&count=60", code),
+            _ => unreachable!(),
+        };
+        let client = build_client()?;
+        let json = fetch_json_with_referer(&client, &upbit_url, "https://upbit.com/").await?;
+        let arr = json.as_array().cloned().unwrap_or_default();
+        let points: Vec<ChartPoint> = if is_intraday {
+            let mut map: BTreeMap<i64, ChartPoint> = BTreeMap::new();
+            for row in arr {
+                let dt_str = row.get("candle_date_time_kst").and_then(|v| v.as_str()).unwrap_or("");
+                let val = parse_json_f64(row.get("trade_price"));
+                if let (Some((ts, label)), Some(v)) = (parse_yyyymmddhhmmss(dt_str), val) {
+                    map.insert(
+                        ts,
+                        ChartPoint {
+                            time: Value::from(ts),
+                            label,
+                            value: v,
+                            open: parse_json_f64(row.get("opening_price")),
+                            high: parse_json_f64(row.get("high_price")),
+                            low: parse_json_f64(row.get("low_price")),
+                        },
+                    );
+                }
+            }
+            map.into_values().collect()
+        } else {
+            let mut map: BTreeMap<String, ChartPoint> = BTreeMap::new();
+            for row in arr {
+                let dt_str = row.get("candle_date_time_kst").and_then(|v| v.as_str()).unwrap_or("");
+                let d = format_yyyymmdd(dt_str);
+                let val = parse_json_f64(row.get("trade_price"));
+                if let (Some(date_str), Some(v)) = (d, val) {
+                    map.insert(
+                        date_str.clone(),
+                        ChartPoint {
+                            time: Value::from(date_str.clone()),
+                            label: date_str,
+                            value: v,
+                            open: parse_json_f64(row.get("opening_price")),
+                            high: parse_json_f64(row.get("high_price")),
+                            low: parse_json_f64(row.get("low_price")),
+                        },
+                    );
+                }
+            }
+            map.into_values().collect()
+        };
+        return Ok(ChartSeriesResponse {
+            category,
+            code,
+            range: range_norm,
+            is_intraday,
+            points,
+        });
+    }
 
     let is_fx_bank = category == "exchange" && code.starts_with("FX_") && code.len() >= 6;
     let url = if is_fx_bank {
@@ -1023,15 +1237,22 @@ async fn fetch_kr_index_card(client: &reqwest::Client, code: &str) -> Result<KrI
     })
 }
 
-async fn fetch_kr_investor_trend(
+async fn fetch_kr_investor_trend_page(
     client: &reqwest::Client,
     kind: &str,
-) -> Result<Vec<InvestorTrendRow>, String> {
+    page: usize,
+) -> Result<(Vec<InvestorTrendRow>, usize), String> {
+    let page_num = page.max(1);
     let url = format!(
-        "https://stock.naver.com/api/domestic/market/trend/{}?stockExchangeType=KRX&marketType=KOSPI",
-        kind
+        "https://stock.naver.com/api/domestic/market/trend/{}?stockExchangeType=KRX&marketType=KOSPI&startIdx={}",
+        kind, page_num - 1
     );
     let json = fetch_json_with_referer(client, &url, "https://stock.naver.com/").await?;
+    let total_pages = json
+        .get("totalPages")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).max(1))
+        .unwrap_or(1);
     let arr = json
         .get("content")
         .and_then(|v| v.as_array())
@@ -1079,10 +1300,11 @@ async fn fetch_kr_investor_trend(
                 financial: to_eok(&["1000"]),
                 trust: to_eok(&["3000"]),
                 pension: to_eok(&["6000"]),
+                etc_corp: to_eok(&["7100"]),
             }
         })
         .collect();
-    Ok(rows)
+    Ok((rows, total_pages))
 }
 
 async fn fetch_kr_deposit_trend(client: &reqwest::Client) -> Result<Vec<DepositTrendRow>, String> {
@@ -1116,22 +1338,206 @@ async fn fetch_kr_deposit_trend(client: &reqwest::Client) -> Result<Vec<DepositT
     Ok(rows)
 }
 
+async fn fetch_kr_time_regular_rows(
+    client: &reqwest::Client,
+    first_page: Option<(Vec<InvestorTrendRow>, usize)>,
+) -> Result<Vec<InvestorTrendRow>, String> {
+    use tokio::task::JoinSet;
+
+    let (first_rows, raw_total) = match first_page {
+        Some(v) => v,
+        None => fetch_kr_investor_trend_page(client, "time", 1).await?,
+    };
+
+    let mut set = JoinSet::new();
+    for p in 2..=raw_total.min(30) {
+        let c = client.clone();
+        set.spawn(async move { fetch_kr_investor_trend_page(&c, "time", p).await.ok() });
+    }
+
+    let mut by_key: BTreeMap<(String, String), InvestorTrendRow> = BTreeMap::new();
+    let mut insert_rows = |rows: Vec<InvestorTrendRow>| {
+        for r in rows {
+            let tm = r.time.as_deref().unwrap_or("");
+            if !tm.is_empty() && tm <= "15:35" {
+                by_key.insert((r.bizdate.clone(), tm.to_string()), r);
+            }
+        }
+    };
+    insert_rows(first_rows);
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((rows, _))) = res {
+            insert_rows(rows);
+        }
+    }
+
+    let mut out: Vec<InvestorTrendRow> = by_key.into_values().collect();
+    out.reverse();
+    Ok(out)
+}
+
+fn build_pension_minute_card_from_rows(regular_rows_desc: &[InvestorTrendRow]) -> Option<KrIndexCard> {
+    let mut map: BTreeMap<i64, (OhlcvPoint, i64, String, String)> = BTreeMap::new();
+    for r in regular_rows_desc {
+        let tm = r.time.as_deref().unwrap_or("");
+        if tm.is_empty() || tm > "15:35" {
+            continue;
+        }
+        let raw_dt = format!("{} {}00", r.bizdate, tm);
+        if let Some((ts, label)) = parse_yyyymmddhhmmss(&raw_dt) {
+            let val = r.pension as f64;
+            map.insert(
+                ts,
+                (
+                    OhlcvPoint {
+                        time: Value::from(ts),
+                        label: Some(label),
+                        open: val,
+                        high: val,
+                        low: val,
+                        close: val,
+                        volume: 0,
+                    },
+                    r.pension,
+                    r.bizdate.clone(),
+                    tm.to_string(),
+                ),
+            );
+        }
+    }
+
+    if map.is_empty() {
+        return None;
+    }
+
+    let entries: Vec<(OhlcvPoint, i64, String, String)> = map.into_values().collect();
+    let last = entries.last()?;
+    let last_val = last.1;
+    let first_val = entries.first().map(|x| x.1).unwrap_or(0);
+    let diff = last_val - first_val;
+    let trend = if last_val > 0 {
+        "RISING"
+    } else if last_val < 0 {
+        "FALLING"
+    } else {
+        "UNCHANGED"
+    }
+    .to_string();
+
+    let price_str = if last_val > 0 {
+        format!("+{}억", format_comma_i64(last_val))
+    } else {
+        format!("{}억", format_comma_i64(last_val))
+    };
+    let change_str = if diff > 0 {
+        format!("+{}억", format_comma_i64(diff))
+    } else {
+        format!("{}억", format_comma_i64(diff))
+    };
+
+    Some(KrIndexCard {
+        code: "PENSION".to_string(),
+        name: "연기금 순매수".to_string(),
+        price: price_str,
+        change: change_str,
+        ratio: String::new(),
+        trend,
+        traded_at: format!("{}T{}", last.2, last.3),
+        market_status: "KRX · 억원".to_string(),
+        integration: None,
+        history: entries.into_iter().map(|(pt, _, _, _)| pt).collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn fetch_kr_investor_page(kind: String, page: usize) -> Result<KrInvestorPageResponse, String> {
+    let kind_norm = if kind == "time" { "time" } else { "daily" };
+    let client = build_client()?;
+    if kind_norm == "time" {
+        let all_rows = fetch_kr_time_regular_rows(&client, None).await?;
+        let total_pages = ((all_rows.len() + 19) / 20).clamp(1, 20);
+        let cur_page = page.max(1).min(total_pages);
+        let start = (cur_page - 1) * 20;
+        let end = (start + 20).min(all_rows.len());
+        let rows = if start < all_rows.len() {
+            all_rows[start..end].to_vec()
+        } else {
+            Vec::new()
+        };
+        return Ok(KrInvestorPageResponse {
+            kind: kind_norm.to_string(),
+            page: cur_page,
+            total_pages,
+            rows,
+        });
+    }
+    let (rows, raw_total) = fetch_kr_investor_trend_page(&client, kind_norm, page).await?;
+    let total_pages = raw_total.clamp(1, 20);
+    Ok(KrInvestorPageResponse {
+        kind: kind_norm.to_string(),
+        page: page.max(1).min(total_pages),
+        total_pages,
+        rows,
+    })
+}
+
+#[tauri::command]
+pub async fn fetch_kr_pension_daily(pages: Option<usize>) -> Result<Vec<PensionDailyPoint>, String> {
+    use tokio::task::JoinSet;
+
+    let max_pages = pages.unwrap_or(13).clamp(1, 20);
+    let client = build_client()?;
+    let mut set = JoinSet::new();
+    for p in 1..=max_pages {
+        let c = client.clone();
+        set.spawn(async move { fetch_kr_investor_trend_page(&c, "daily", p).await.ok() });
+    }
+    let mut map: BTreeMap<String, i64> = BTreeMap::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((rows, _))) = res {
+            for r in rows {
+                if !r.bizdate.is_empty() {
+                    map.insert(r.bizdate, r.pension);
+                }
+            }
+        }
+    }
+    Ok(map
+        .into_iter()
+        .map(|(time, value)| PensionDailyPoint { time, value })
+        .collect())
+}
+
 #[tauri::command]
 pub async fn fetch_kr_dashboard() -> Result<KrDashboardResponse, String> {
     let client = build_client()?;
-    let (kospi, kosdaq, fut, inv_time, inv_daily, deposit) = tokio::join!(
+    let (kospi, kosdaq, fut, inv_time_res, inv_daily_res, deposit) = tokio::join!(
         fetch_kr_index_card(&client, "KOSPI"),
         fetch_kr_index_card(&client, "KOSDAQ"),
         fetch_kr_index_card(&client, "FUT"),
-        fetch_kr_investor_trend(&client, "time"),
-        fetch_kr_investor_trend(&client, "daily"),
+        fetch_kr_investor_trend_page(&client, "time", 1),
+        fetch_kr_investor_trend_page(&client, "daily", 1),
         fetch_kr_deposit_trend(&client),
     );
+    let regular_time_rows = fetch_kr_time_regular_rows(&client, Some(inv_time_res?)).await?;
+    let time_total_pages = ((regular_time_rows.len() + 19) / 20).clamp(1, 20);
+    let inv_time_page1 = regular_time_rows.iter().take(20).cloned().collect();
+    let (inv_daily_rows, raw_daily_pages) = inv_daily_res?;
+    let daily_total_pages = raw_daily_pages.clamp(1, 20);
+    let pension_card = build_pension_minute_card_from_rows(&regular_time_rows);
+
+    let mut indices = vec![kospi?, kosdaq?, fut?];
+    if let Some(card) = pension_card {
+        indices.push(card);
+    }
+
     Ok(KrDashboardResponse {
-        indices: vec![kospi?, kosdaq?, fut?],
+        indices,
         investor_trend: InvestorTrendSet {
-            time: inv_time?,
-            daily: inv_daily?,
+            time: inv_time_page1,
+            daily: inv_daily_rows,
+            time_total_pages,
+            daily_total_pages,
         },
         deposit_trend: deposit?,
     })
@@ -1269,6 +1675,68 @@ pub async fn fetch_us_dashboard() -> Result<UsDashboardResponse, String> {
     Ok(UsDashboardResponse { indices, futures })
 }
 
+async fn fetch_us_stock_floor_map(
+    client: &reqwest::Client,
+    codes: &[String],
+) -> (Option<f64>, BTreeMap<String, (f64, i64)>) {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+    use tokio::task::JoinSet;
+
+    let fx_fut = async {
+        let url = "https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW";
+        let json = fetch_json(client, url).await.ok()?;
+        parse_json_f64(json.get("result").and_then(|r| r.get("closePrice")))
+    };
+
+    let sem = Arc::new(Semaphore::new(20));
+    let mut set = JoinSet::new();
+    for code in codes {
+        let c = client.clone();
+        let code_owned = code.clone();
+        let permit_sem = sem.clone();
+        set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            let floor_url = format!(
+                "https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={}&size=1",
+                code_owned
+            );
+            let referer = format!("https://stock.naver.com/worldstock/stock/{}/investmentinfo", code_owned);
+            let floor_json = fetch_json_with_referer(&c, &floor_url, &referer).await.ok()?;
+            let avg_price = parse_json_f64(floor_json.get("avg_price"))?;
+            let investor_cnt = parse_json_f64(floor_json.get("investor_cnt")).unwrap_or(0.0) as i64;
+            Some((code_owned, avg_price, investor_cnt))
+        });
+    }
+
+    let fx_rate = fx_fut.await;
+    let mut map = BTreeMap::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some((code, avg_price, investor_cnt))) = res {
+            map.insert(code, (avg_price, investor_cnt));
+        }
+    }
+    (fx_rate, map)
+}
+
+fn format_floor_fields(
+    floor_map: &BTreeMap<String, (f64, i64)>,
+    fx_rate: Option<f64>,
+    code: &str,
+) -> (String, Option<i64>) {
+    match floor_map.get(code) {
+        Some(&(avg_krw, cnt)) => {
+            let avg_usd = match fx_rate {
+                Some(rate) if rate > 0.0 && avg_krw > 0.0 => format!("{:.2}", avg_krw / rate),
+                _ => "-".to_string(),
+            };
+            let inv = if cnt > 0 { Some(cnt) } else { None };
+            (avg_usd, inv)
+        }
+        None => ("-".to_string(), None),
+    }
+}
+
 #[tauri::command]
 pub async fn fetch_us_stocks(sort: String) -> Result<UsStocksResponse, String> {
     let sort_norm = if sort == "priceTop" {
@@ -1288,8 +1756,20 @@ pub async fn fetch_us_stocks(sort: String) -> Result<UsStocksResponse, String> {
         .cloned()
         .unwrap_or_default();
 
-    let mut items = Vec::with_capacity(stocks.len().min(100));
-    for (i, row) in stocks.into_iter().take(100).enumerate() {
+    let stocks_slice: Vec<Value> = stocks.into_iter().take(100).collect();
+    let codes: Vec<String> = stocks_slice
+        .iter()
+        .filter_map(|r| {
+            r.get("reutersCode")
+                .or_else(|| r.get("itemCode"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect();
+    let (fx_rate, floor_map) = fetch_us_stock_floor_map(&client, &codes).await;
+
+    let mut items = Vec::with_capacity(stocks_slice.len());
+    for (i, row) in stocks_slice.into_iter().enumerate() {
         let reuters_code = row
             .get("reutersCode")
             .or_else(|| row.get("itemCode"))
@@ -1411,6 +1891,8 @@ pub async fn fetch_us_stocks(sort: String) -> Result<UsStocksResponse, String> {
                 })
             });
 
+        let (avg_price_usd, investor_count) =
+            format_floor_fields(&floor_map, fx_rate, &reuters_code);
         items.push(UsStockItem {
             rank: i + 1,
             reuters_code,
@@ -1426,6 +1908,8 @@ pub async fn fetch_us_stocks(sort: String) -> Result<UsStocksResponse, String> {
             over_market,
             trading_value,
             market_cap,
+            avg_price_usd,
+            investor_count,
             url: url_detail,
         });
     }
@@ -1628,8 +2112,20 @@ pub async fn fetch_us_etfs(sort: String) -> Result<UsEtfsResponse, String> {
         .cloned()
         .unwrap_or_default();
 
-    let mut items = Vec::with_capacity(rows.len().min(100));
-    for (i, row) in rows.into_iter().take(100).enumerate() {
+    let rows_slice: Vec<Value> = rows.into_iter().take(100).collect();
+    let codes: Vec<String> = rows_slice
+        .iter()
+        .filter_map(|r| {
+            r.get("itemCode")
+                .or_else(|| r.get("symbolCode"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .collect();
+    let (fx_rate, floor_map) = fetch_us_stock_floor_map(&client, &codes).await;
+
+    let mut items = Vec::with_capacity(rows_slice.len());
+    for (i, row) in rows_slice.into_iter().enumerate() {
         let code = row
             .get("itemCode")
             .or_else(|| row.get("symbolCode"))
@@ -1687,6 +2183,8 @@ pub async fn fetch_us_etfs(sort: String) -> Result<UsEtfsResponse, String> {
             .map(|v| format!("{:.2}", v))
             .unwrap_or_else(|| "0".to_string());
 
+        let (avg_price_usd, investor_count) =
+            format_floor_fields(&floor_map, fx_rate, &code);
         items.push(UsEtfItem {
             rank: i + 1,
             reuters_code: code.clone(),
@@ -1720,6 +2218,8 @@ pub async fn fetch_us_etfs(sort: String) -> Result<UsEtfsResponse, String> {
             over_market,
             trading_value: format_usd_eok_jo(parse_json_f64(row.get("tradingValue"))),
             market_cap: format_usd_eok_jo(parse_json_f64(row.get("marketCap"))),
+            avg_price_usd,
+            investor_count,
             url: format!("https://m.stock.naver.com/worldstock/etf/{}/total", code),
         });
     }
@@ -1882,6 +2382,8 @@ pub fn run() {
             commands::fetch_news_feed,
             commands::fetch_kr_dashboard,
             commands::fetch_kr_index_chart,
+            commands::fetch_kr_investor_page,
+            commands::fetch_kr_pension_daily,
             commands::fetch_us_dashboard,
             commands::fetch_us_chart,
             commands::fetch_us_stocks,

@@ -11,6 +11,9 @@ const COLUMNS = [
   { key: 'tradingValue', label: '거래대금', cls: '', defaultDir: 'desc' },
   { key: 'marketCap', label: '시가총액', cls: '', defaultDir: 'desc' },
   { key: 'category', label: '유형', cls: 'col-sector', defaultDir: 'asc' },
+  { key: 'avgPriceUsd', label: 'N등록 평단가', cls: '', defaultDir: 'desc' },
+  { key: 'avgReturnRate', label: 'N등록 수익률', cls: '', defaultDir: 'desc' },
+  { key: 'investorCount', label: 'N등록 투자자', cls: '', defaultDir: 'desc' },
 ];
 
 let etfSearchKeyword = '';
@@ -62,6 +65,14 @@ function parseKoreanAmount(raw) {
   return matched ? total : parseNumeric(s);
 }
 
+function calcAvgReturnRate(item, showOverMarket) {
+  const useOver = showOverMarket && item.overMarket && item.overMarket.price;
+  const cur = parseNumeric(useOver ? item.overMarket.price : item.price);
+  const avg = parseNumeric(item.avgPriceUsd);
+  if (cur == null || avg == null || avg <= 0) return null;
+  return ((cur - avg) / avg) * 100;
+}
+
 function getSortValue(item, key, showOverMarket) {
   const useOver = showOverMarket && item.overMarket && item.overMarket.price;
   switch (key) {
@@ -79,6 +90,12 @@ function getSortValue(item, key, showOverMarket) {
       return parseKoreanAmount(item.marketCap);
     case 'category':
       return item.category || '';
+    case 'avgPriceUsd':
+      return parseNumeric(item.avgPriceUsd);
+    case 'avgReturnRate':
+      return calcAvgReturnRate(item, showOverMarket);
+    case 'investorCount':
+      return typeof item.investorCount === 'number' ? item.investorCount : null;
     default:
       return null;
   }
@@ -257,7 +274,7 @@ export function renderUsEtfsView(rootEl, data, activeSort, onChangeSort) {
 
     if (sorted.length === 0) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">표시할 종목이 없습니다.</td>`;
+      tr.innerHTML = `<td colspan="10" style="text-align:center; padding:24px; color:var(--text-muted);">표시할 종목이 없습니다.</td>`;
       tbody.appendChild(tr);
       return;
     }
@@ -333,6 +350,25 @@ export function renderUsEtfsView(rootEl, data, activeSort, onChangeSort) {
       tdCat.className = 'col-sector';
       tdCat.textContent = item.category || '-';
       tr.appendChild(tdCat);
+
+      const tdAvgPrice = document.createElement('td');
+      tdAvgPrice.textContent = item.avgPriceUsd && item.avgPriceUsd !== '-' ? `$${item.avgPriceUsd}` : '-';
+      tr.appendChild(tdAvgPrice);
+
+      const tdAvgReturn = document.createElement('td');
+      const avgReturn = calcAvgReturnRate(item, showOverMarket);
+      if (avgReturn !== null) {
+        const sign = avgReturn > 0 ? '+' : '';
+        tdAvgReturn.className = avgReturn > 0 ? 'val-up' : avgReturn < 0 ? 'val-down' : '';
+        tdAvgReturn.textContent = `${sign}${avgReturn.toFixed(2)}%`;
+      } else {
+        tdAvgReturn.textContent = '-';
+      }
+      tr.appendChild(tdAvgReturn);
+
+      const tdInvestor = document.createElement('td');
+      tdInvestor.textContent = typeof item.investorCount === 'number' ? `${item.investorCount.toLocaleString()}명` : '-';
+      tr.appendChild(tdInvestor);
 
       tr.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;

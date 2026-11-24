@@ -60,6 +60,29 @@ export async function fetchKrIndexChart(code, period = 'day') {
   return await resp.json();
 }
 
+export async function fetchKrInvestorPage(kind = 'daily', page = 1) {
+  if (isTauriEnv()) {
+    return await window.__TAURI__.core.invoke('fetch_kr_investor_page', { kind, page });
+  }
+  const qs = new URLSearchParams({ kind, page: String(page) });
+  const resp = await fetch(`/api/kr-dash/investor?${qs.toString()}`);
+  if (!resp.ok) {
+    throw new Error(`투자자 동향 페이지 API 요청 실패 (HTTP ${resp.status})`);
+  }
+  return await resp.json();
+}
+
+export async function fetchKrPensionDaily() {
+  if (isTauriEnv()) {
+    return await window.__TAURI__.core.invoke('fetch_kr_pension_daily', { pages: 13 });
+  }
+  const resp = await fetch('/api/kr-dash/pension-daily');
+  if (!resp.ok) {
+    throw new Error(`연기금 일별 순매수 API 요청 실패 (HTTP ${resp.status})`);
+  }
+  return await resp.json();
+}
+
 export async function fetchUsDashboard() {
   if (isTauriEnv()) {
     return await window.__TAURI__.core.invoke('fetch_us_dashboard');
