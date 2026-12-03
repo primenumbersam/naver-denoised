@@ -2,10 +2,10 @@ import { fetchMarketIndexChart } from '../api.js';
 
 const CATEGORY_META = [
   { key: 'exchange', title: '환율 (Exchange)', icon: 'dollar-sign' },
-  { key: 'bond', title: '국채 수익률 (Bond Yields)', icon: 'landmark' },
-  { key: 'standardInterest', title: '기준금리 (Policy Rates)', icon: 'percent' },
   { key: 'energy', title: '에너지 (Energy)', icon: 'flame' },
   { key: 'metals', title: '금속 (Metals)', icon: 'gem' },
+  { key: 'bond', title: '국채 수익률 (Bond Yields)', icon: 'landmark' },
+  { key: 'standardInterest', title: '기준금리 (Policy Rates)', icon: 'percent' },
 ];
 
 const CHART_RANGES = [
@@ -204,8 +204,8 @@ function renderDetailTable(container, points, unit, isIntraday) {
         </thead>
         <tbody>
           ${recent
-            .map(
-              ({ pt, change }) => `
+      .map(
+        ({ pt, change }) => `
             <tr>
               <td>${pt.label || pt.time}</td>
               <td>${fmt(pt.value)}</td>
@@ -213,8 +213,8 @@ function renderDetailTable(container, points, unit, isIntraday) {
               ${hasRangeHL ? `<td>${fmt(pt.high)}</td><td>${fmt(pt.low)}</td>` : ''}
             </tr>
           `
-            )
-            .join('')}
+      )
+      .join('')}
         </tbody>
       </table>
     </div>
@@ -257,9 +257,8 @@ export function openDetailView(overlayEl, item) {
       </div>
 
       ${item.nextReleaseDate ? `<div class="detail-info-box">다음 금리 발표일: <span class="release-badge">${item.nextReleaseDate}</span></div>` : ''}
-      ${
-        hasChart
-          ? `
+      ${hasChart
+      ? `
         <div class="detail-chart-header">
           <span style="font-size:13px; font-weight:600; color:var(--text-muted);">기간별 추이</span>
           <div class="chart-tabs" role="tablist">${tabsHtml}</div>
@@ -269,8 +268,8 @@ export function openDetailView(overlayEl, item) {
           <div id="detailChartLoading" class="chart-loading" style="display:none;">차트 데이터를 불러오는 중...</div>
         </div>
       `
-          : ''
-      }
+      : ''
+    }
       ${item.description ? `<div class="detail-info-box">${item.description}</div>` : ''}
       <div id="detailTableContainer"></div>
     </div>

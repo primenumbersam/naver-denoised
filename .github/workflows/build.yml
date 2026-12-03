@@ -130,14 +130,40 @@ jobs:
           EOF
           cargo tauri icon src-tauri/app-icon.png
 
-      - name: Build Android debug APK
-        run: cargo tauri android build --apk --debug --target aarch64 --ci
+      - name: Build Android release APK
+        run: cargo tauri android build --apk --target aarch64 --ci
+
+      - name: Sign Android release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.jks
+          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Signing: $UNSIGNED_APK"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.jks \
+            --ks-pass "env:ANDROID_KEYSTORE_PASS" \
+            --key-pass "env:ANDROID_KEY_PASS" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --out N-Denoised-android-arm64.apk \
+            aligned.apk
+          "$BUILD_TOOLS/apksigner" verify N-Denoised-android-arm64.apk
+          rm -f release.jks aligned.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-apk-debug
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          name: android-apk-release
+          path: N-Denoised-android-arm64.apk
           if-no-files-found: error
 
   release:

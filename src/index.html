@@ -38,11 +38,10 @@
         </button>
       </div>
     </div>
+    <div id="mobileDrawer" class="mobile-drawer" aria-label="모바일 메뉴">
+      <div id="mobileNav" class="mobile-drawer-grid"></div>
+    </div>
   </header>
-
-  <div id="mobileDrawer" class="mobile-drawer" aria-label="모바일 메뉴">
-    <div id="mobileNav" class="mobile-drawer-grid"></div>
-  </div>
 
   <main id="dashboardRoot" class="main-container">
     <div class="state-banner">시장 지표 데이터를 불러오는 중입니다...</div>
@@ -97,10 +96,10 @@
       { id: 'news', label: '뉴스' },
       { id: 'kr-dash', label: '국내 동향' },
       { id: 'us-dash', label: '미국 동향' },
-      { id: 'kr-etf', label: '국내 ETF' },
       { id: 'kr-stock', label: '국내 주식' },
-      { id: 'us-etf', label: '미국 ETF' },
       { id: 'us-stock', label: '미국 주식' },
+      { id: 'kr-etf', label: '국내 ETF' },
+      { id: 'us-etf', label: '미국 ETF' },
     ];
 
     let activeMenu = 'index';

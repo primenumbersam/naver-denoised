@@ -178,13 +178,13 @@ def build_market_index_payload():
         "업비트 USDT 마켓 기준 비트코인(BTC) 시세입니다.",
     )
     if usdt:
-        energy.append(usdt)
+        energy.insert(0, usdt)
     if btc:
-        metals.append(btc)
+        metals.insert(0, btc)
     return {
         "categories": {
             "exchange": fetch_category_chunked(
-                "exchange", [".DXY", "FX_USDKRW", "FX_EURKRW", "FX_JPYKRW"], True
+                "exchange", ["FX_USDKRW", "FX_EURKRW", "FX_JPYKRW", ".DXY"], True
             ),
             "bond": fetch_category_chunked(
                 "bond",

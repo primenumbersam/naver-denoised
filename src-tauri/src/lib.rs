@@ -627,7 +627,7 @@ async fn fetch_upbit_market_item(
 pub async fn fetch_market_index() -> Result<MarketIndexResponse, String> {
     let client = build_client()?;
 
-    let exchange_codes = [".DXY", "FX_USDKRW", "FX_EURKRW", "FX_JPYKRW"];
+    let exchange_codes = ["FX_USDKRW", "FX_EURKRW", "FX_JPYKRW", ".DXY"];
     let bond_codes = [
         "KR2YT=RR", "KR5YT=RR", "KR10YT=RR", "KR30YT=RR",
         "US2YT=RR", "US5YT=RR", "US10YT=RR", "US30YT=RR",
@@ -661,10 +661,10 @@ pub async fn fetch_market_index() -> Result<MarketIndexResponse, String> {
         )
     );
     if let Some(item) = usdt_item {
-        energy.push(item);
+        energy.insert(0, item);
     }
     if let Some(item) = btc_item {
-        metals.push(item);
+        metals.insert(0, item);
     }
 
     Ok(MarketIndexResponse {

@@ -1,12 +1,12 @@
-# N-Denoised — 크로스플랫폼 초경량 증권 시황판
+# N-Denoised — Cross OS 초경량 투기장 시황판
 ![screenshot](screen.jpg)
 
-## 1. Overview & Architecture
+## 1. Overview
 - **목표:** 광고와 불필요한 UI 잡음을 제거하고, 공개 금융 JSON API 데이터를 정제(Denoise)해 한눈에 파악할 수 있는 초경량 시황판 제공.
 - **통합 아키텍처:**
   - **네이티브 앱 (`src-tauri/`):** `Rust + Tauri v2` 단일 코드베이스로 Desktop(Linux `.AppImage`/`.deb`, Windows `.exe`/`.msi`, macOS `.dmg`) 및 Android(`.apk`) 빌드 지원.
   - **로컬 개발/웹 서버 (`dev_server.py`):** Rust Tauri 커맨드와 동일한 JSON 스키마를 반환하는 Python 표준 라이브러리 기반 개발용 프록시 서버(`http://127.0.0.1:8765`).
-- **보안/법적 설계 원칙:** 외부 DB 적재나 서버 중계·재배포 없이 클라이언트 로컬 기기에서 직접 공개 API를 호출해 렌더링한다.
+- **보안/법적 설계 원칙:** 외부 DB 적재나 서버 중계·재배포 없이 클라이언트 로컬 기기에서 직접 공개 API를 호출해 렌더링.
 
 ## 2. Tech Stack
 - **Core Framework:** `Tauri v2` (`src-tauri/`) + `Python 3` Dev Proxy (`dev_server.py`)

@@ -378,11 +378,11 @@ export function renderUsDashboard(rootEl, overlayEl, data) {
   const indices = data?.indices || [];
   const futures = data?.futures || [];
 
-  if (indices.length > 0) {
-    rootEl.appendChild(renderUsSection('미국 주요 지수 (US Indices)', 'trending-up', indices, overlayEl));
-  }
   if (futures.length > 0) {
     rootEl.appendChild(renderUsSection('미국 지수 선물 (US Futures)', 'candlestick-chart', futures, overlayEl));
+  }
+  if (indices.length > 0) {
+    rootEl.appendChild(renderUsSection('미국 주요 지수 (US Indices)', 'trending-up', indices, overlayEl));
   }
 
   if (window.lucide) {
