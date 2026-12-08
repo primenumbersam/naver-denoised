@@ -103,7 +103,7 @@
 
 - **부가 기능:**
   - 미국 주식/ETF는 `overMarketPriceInfo`를 파싱해 장외 개장 시 `현재가(Pre)` / `현재가(After)`와 정규장 `종가` 전환 스위치 지원.
-  - 미국 주식/ETF 모두 `https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={code}&size=1`과 `FX_USDKRW` 환율을 병렬 조회해 `N등록 평단가`(USD), `N등록 수익률`((표시 가격 - N등록 평단가) / N등록 평단가 × 100), `N등록 투자자` 열을 제공한다.
+  - 국내/미국 주식 및 ETF 4개 메뉴 모두 `https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={code}&size=1`을 병렬 조회해 `N등록 평단가`(국내 KRW / 미국 `FX_USDKRW` 환율 기반 USD), `N등록 수익률`((표시 가격 - N등록 평단가) / N등록 평단가 × 100), `N등록 투자자` 열을 제공한다.
   - 국내 ETF 로고는 운용사 브랜드 접두사(`KODEX`, `TIGER`, `ACE`, `RISE`, `SOL` 등) 기반 `logo/etf/StockKRETF{BRAND}.svg` 매핑 적용.
   - `kr-stock.js`, `kr-etf.js`, `us-stock.js`, `us-etf.js` 전 메뉴 테이블 헤더 클릭 오름차순/내림차순 정렬 지원.
 
@@ -120,7 +120,7 @@
   - `windows-latest`: `N-Denoised_*.exe` (NSIS), `N-Denoised_*.msi`
   - `macos-latest`: `N-Denoised_*.dmg`
 - **Android (`build-android`):**
-  - `ubuntu-24.04` 환경에서 `cargo tauri android init --ci` 및 `cargo tauri android build --apk --debug --target aarch64 --ci`로 키스토어 없이 설치 가능한 테스트용 APK를 생성한다.
+  - `ubuntu-24.04` 환경에서 `gradle/actions/setup-gradle@v4` 캐시를 적용해 `cargo tauri android init --ci` 및 `cargo tauri android build --apk --target aarch64 --ci`로 Release APK를 빌드하고, GitHub Secrets 키스토어로 `zipalign`·`apksigner` 서명한 `N-Denoised-android-arm64.apk`를 생성한다.
 - **Release (`release`):**
   - `v*` 태그 푸시 시 위 4개 플랫폼의 산출물을 모아 GitHub Releases에 자동 첨부한다.
 
