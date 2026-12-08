@@ -11,6 +11,9 @@ const COLUMNS = [
   { key: 'tradingValue', label: '거래대금', cls: '', defaultDir: 'desc' },
   { key: 'marketCap', label: '시가총액', cls: '', defaultDir: 'desc' },
   { key: 'category', label: '유형', cls: 'col-sector', defaultDir: 'asc' },
+  { key: 'avgPriceKrw', label: 'N등록 평단가', cls: '', defaultDir: 'desc' },
+  { key: 'avgReturnRate', label: 'N등록 수익률', cls: '', defaultDir: 'desc' },
+  { key: 'investorCount', label: 'N등록 투자자', cls: '', defaultDir: 'desc' },
 ];
 
 let krEtfSearchKeyword = '';
@@ -61,6 +64,13 @@ function parseKoreanAmount(raw) {
   return matched ? total : parseNumeric(s);
 }
 
+function calcAvgReturnRate(item) {
+  const cur = parseNumeric(item.price);
+  const avg = parseNumeric(item.avgPriceKrw);
+  if (cur == null || avg == null || avg <= 0) return null;
+  return ((cur - avg) / avg) * 100;
+}
+
 function getSortValue(item, key) {
   switch (key) {
     case 'rank':
@@ -77,6 +87,12 @@ function getSortValue(item, key) {
       return parseKoreanAmount(item.marketCap);
     case 'category':
       return item.category || '';
+    case 'avgPriceKrw':
+      return parseNumeric(item.avgPriceKrw);
+    case 'avgReturnRate':
+      return calcAvgReturnRate(item);
+    case 'investorCount':
+      return typeof item.investorCount === 'number' ? item.investorCount : null;
     default:
       return null;
   }
@@ -222,7 +238,7 @@ export function renderKrEtfsView(rootEl, data, activeSort, onChangeSort) {
 
     if (sorted.length === 0) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">표시할 종목이 없습니다.</td>`;
+      tr.innerHTML = `<td colspan="10" style="text-align:center; padding:24px; color:var(--text-muted);">표시할 종목이 없습니다.</td>`;
       tbody.appendChild(tr);
       return;
     }
@@ -284,6 +300,25 @@ export function renderKrEtfsView(rootEl, data, activeSort, onChangeSort) {
       tdCat.className = 'col-sector';
       tdCat.textContent = item.category || '-';
       tr.appendChild(tdCat);
+
+      const tdAvgPrice = document.createElement('td');
+      tdAvgPrice.textContent = item.avgPriceKrw && item.avgPriceKrw !== '-' ? `${item.avgPriceKrw}원` : '-';
+      tr.appendChild(tdAvgPrice);
+
+      const tdAvgReturn = document.createElement('td');
+      const avgReturn = calcAvgReturnRate(item);
+      if (avgReturn !== null) {
+        const sign = avgReturn > 0 ? '+' : '';
+        tdAvgReturn.className = avgReturn > 0 ? 'val-up' : avgReturn < 0 ? 'val-down' : '';
+        tdAvgReturn.textContent = `${sign}${avgReturn.toFixed(2)}%`;
+      } else {
+        tdAvgReturn.textContent = '-';
+      }
+      tr.appendChild(tdAvgReturn);
+
+      const tdInvestor = document.createElement('td');
+      tdInvestor.textContent = typeof item.investorCount === 'number' ? `${item.investorCount.toLocaleString()}명` : '-';
+      tr.appendChild(tdInvestor);
 
       tr.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;

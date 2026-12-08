@@ -1,6 +1,6 @@
 [package]
 name = "naver-denoised"
-version = "0.1.5"
+version = "0.1.6"
 description = "Cross-platform lightweight financial market dashboard"
 authors = ["primenumbersam"]
 edition = "2021"

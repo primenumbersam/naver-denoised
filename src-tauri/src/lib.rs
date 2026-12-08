@@ -258,6 +258,8 @@ pub struct KrStockItem {
     pub market_cap: String,
     pub per: String,
     pub pbr: String,
+    pub avg_price_krw: String,
+    pub investor_count: Option<i64>,
     pub url: String,
 }
 
@@ -314,6 +316,8 @@ pub struct KrEtfItem {
     pub trading_value: String,
     pub market_cap: String,
     pub category: String,
+    pub avg_price_krw: String,
+    pub investor_count: Option<i64>,
     pub url: String,
 }
 
@@ -1675,25 +1679,21 @@ pub async fn fetch_us_dashboard() -> Result<UsDashboardResponse, String> {
     Ok(UsDashboardResponse { indices, futures })
 }
 
-async fn fetch_us_stock_floor_map(
+async fn fetch_stock_floor_raw_map(
     client: &reqwest::Client,
     codes: &[String],
-) -> (Option<f64>, BTreeMap<String, (f64, i64)>) {
+    referer_prefix: &str,
+) -> BTreeMap<String, (f64, i64)> {
     use std::sync::Arc;
     use tokio::sync::Semaphore;
     use tokio::task::JoinSet;
-
-    let fx_fut = async {
-        let url = "https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW";
-        let json = fetch_json(client, url).await.ok()?;
-        parse_json_f64(json.get("result").and_then(|r| r.get("closePrice")))
-    };
 
     let sem = Arc::new(Semaphore::new(20));
     let mut set = JoinSet::new();
     for code in codes {
         let c = client.clone();
         let code_owned = code.clone();
+        let ref_prefix = referer_prefix.to_string();
         let permit_sem = sem.clone();
         set.spawn(async move {
             let _permit = permit_sem.acquire_owned().await.ok()?;
@@ -1701,7 +1701,7 @@ async fn fetch_us_stock_floor_map(
                 "https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={}&size=1",
                 code_owned
             );
-            let referer = format!("https://stock.naver.com/worldstock/stock/{}/investmentinfo", code_owned);
+            let referer = format!("{}{}/investmentinfo", ref_prefix, code_owned);
             let floor_json = fetch_json_with_referer(&c, &floor_url, &referer).await.ok()?;
             let avg_price = parse_json_f64(floor_json.get("avg_price"))?;
             let investor_cnt = parse_json_f64(floor_json.get("investor_cnt")).unwrap_or(0.0) as i64;
@@ -1709,14 +1709,54 @@ async fn fetch_us_stock_floor_map(
         });
     }
 
-    let fx_rate = fx_fut.await;
     let mut map = BTreeMap::new();
     while let Some(res) = set.join_next().await {
         if let Ok(Some((code, avg_price, investor_cnt))) = res {
             map.insert(code, (avg_price, investor_cnt));
         }
     }
+    map
+}
+
+async fn fetch_us_stock_floor_map(
+    client: &reqwest::Client,
+    codes: &[String],
+) -> (Option<f64>, BTreeMap<String, (f64, i64)>) {
+    let fx_fut = async {
+        let url = "https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW";
+        let json = fetch_json(client, url).await.ok()?;
+        parse_json_f64(json.get("result").and_then(|r| r.get("closePrice")))
+    };
+    let (fx_rate, map) = tokio::join!(
+        fx_fut,
+        fetch_stock_floor_raw_map(client, codes, "https://stock.naver.com/worldstock/stock/")
+    );
     (fx_rate, map)
+}
+
+async fn fetch_kr_stock_floor_map(
+    client: &reqwest::Client,
+    codes: &[String],
+) -> BTreeMap<String, (f64, i64)> {
+    fetch_stock_floor_raw_map(client, codes, "https://stock.naver.com/domestic/stock/").await
+}
+
+fn format_kr_floor_fields(
+    floor_map: &BTreeMap<String, (f64, i64)>,
+    code: &str,
+) -> (String, Option<i64>) {
+    match floor_map.get(code) {
+        Some(&(avg_krw, cnt)) => {
+            let avg_str = if avg_krw > 0.0 {
+                format_comma_i64(avg_krw.round() as i64)
+            } else {
+                "-".to_string()
+            };
+            let inv = if cnt > 0 { Some(cnt) } else { None };
+            (avg_str, inv)
+        }
+        None => ("-".to_string(), None),
+    }
 }
 
 fn format_floor_fields(
@@ -1979,8 +2019,15 @@ pub async fn fetch_kr_stocks(sort: String) -> Result<KrStocksResponse, String> {
     let json = fetch_json_with_referer(&client, &url, "https://stock.naver.com/").await?;
     let rows = json.as_array().cloned().unwrap_or_default();
 
-    let mut items = Vec::with_capacity(rows.len().min(100));
-    for (i, row) in rows.into_iter().take(100).enumerate() {
+    let rows_slice: Vec<Value> = rows.into_iter().take(100).collect();
+    let codes: Vec<String> = rows_slice
+        .iter()
+        .filter_map(|r| r.get("itemcode").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    let floor_map = fetch_kr_stock_floor_map(&client, &codes).await;
+
+    let mut items = Vec::with_capacity(rows_slice.len());
+    for (i, row) in rows_slice.into_iter().enumerate() {
         let code = row
             .get("itemcode")
             .and_then(|v| v.as_str())
@@ -2009,6 +2056,7 @@ pub async fn fetch_kr_stocks(sort: String) -> Result<KrStocksResponse, String> {
         }
         .to_string();
 
+        let (avg_price_krw, investor_count) = format_kr_floor_fields(&floor_map, &code);
         items.push(KrStockItem {
             rank: i + 1,
             code: code.clone(),
@@ -2038,6 +2086,8 @@ pub async fn fetch_kr_stocks(sort: String) -> Result<KrStocksResponse, String> {
             pbr: parse_json_f64(row.get("pbr"))
                 .map(|v| format!("{:.2}", v))
                 .unwrap_or_else(|| "-".to_string()),
+            avg_price_krw,
+            investor_count,
             url: format!("https://m.stock.naver.com/domestic/stock/{}/total", code),
         });
     }
@@ -2292,8 +2342,15 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
         .cloned()
         .unwrap_or_default();
 
-    let mut items = Vec::with_capacity(rows.len().min(100));
-    for (i, row) in rows.into_iter().take(100).enumerate() {
+    let rows_slice: Vec<Value> = rows.into_iter().take(100).collect();
+    let codes: Vec<String> = rows_slice
+        .iter()
+        .filter_map(|r| r.get("itemCode").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    let floor_map = fetch_kr_stock_floor_map(&client, &codes).await;
+
+    let mut items = Vec::with_capacity(rows_slice.len());
+    for (i, row) in rows_slice.into_iter().enumerate() {
         let code = row
             .get("itemCode")
             .and_then(|v| v.as_str())
@@ -2327,6 +2384,7 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
             .to_string();
         let logo_url = extract_kr_etf_logo_url(&item_name);
 
+        let (avg_price_krw, investor_count) = format_kr_floor_fields(&floor_map, &code);
         items.push(KrEtfItem {
             rank: i + 1,
             code: code.clone(),
@@ -2348,6 +2406,8 @@ pub async fn fetch_kr_etfs(sort: String) -> Result<KrEtfsResponse, String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("-")
                 .to_string(),
+            avg_price_krw,
+            investor_count,
             url: format!("https://m.stock.naver.com/domestic/stock/{}/", code),
         });
     }

@@ -809,18 +809,11 @@ def build_us_dashboard_payload():
         }
 
 
-def fetch_us_stock_floor_map(codes: list):
-    def get_fx():
-        try:
-            d = fetch_json("https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW")
-            return parse_float((d.get("result") or {}).get("closePrice"))
-        except Exception:
-            return None
-
+def fetch_stock_floor_raw_map(codes: list, referer_prefix: str):
     def get_floor(code: str):
         try:
             q_code = urllib.parse.quote(code)
-            ref = f"https://stock.naver.com/worldstock/stock/{q_code}/investmentinfo"
+            ref = f"{referer_prefix}{q_code}/investmentinfo"
             u_floor = f"https://stock.naver.com/api/myasset/resources/invest/stock-floor?item_code={q_code}&size=1"
             d = fetch_json(u_floor, referer=ref)
             avg_p = parse_float(d.get("avg_price"))
@@ -833,14 +826,37 @@ def fetch_us_stock_floor_map(codes: list):
 
     floor_map = {}
     with ThreadPoolExecutor(max_workers=20) as pool:
-        f_fx = pool.submit(get_fx)
-        f_floors = [pool.submit(get_floor, c) for c in codes]
-        fx_rate = f_fx.result()
-        for f in f_floors:
-            code, val = f.result()
+        for code, val in pool.map(get_floor, codes):
             if val is not None:
                 floor_map[code] = val
-    return fx_rate, floor_map
+    return floor_map
+
+
+def fetch_us_stock_floor_map(codes: list):
+    def get_fx():
+        try:
+            d = fetch_json("https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW")
+            return parse_float((d.get("result") or {}).get("closePrice"))
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_fx = pool.submit(get_fx)
+        f_map = pool.submit(fetch_stock_floor_raw_map, codes, "https://stock.naver.com/worldstock/stock/")
+        return f_fx.result(), f_map.result()
+
+
+def fetch_kr_stock_floor_map(codes: list):
+    return fetch_stock_floor_raw_map(codes, "https://stock.naver.com/domestic/stock/")
+
+
+def format_kr_floor_fields(floor_map: dict, code: str):
+    pair = floor_map.get(code)
+    if not pair:
+        return "-", None
+    avg_krw, cnt = pair
+    avg_str = f"{int(round(avg_krw)):,}" if avg_krw and avg_krw > 0 else "-"
+    return avg_str, (cnt if cnt > 0 else None)
 
 
 def format_floor_fields(floor_map: dict, fx_rate, code: str):
@@ -934,11 +950,12 @@ def build_kr_stocks_payload(sort: str = "marketSum"):
         f"?tradeType=KRX&marketType=ALL&orderType={sort_norm}&startIdx=0&pageSize=100"
     )
     rows = fetch_json(url, referer="https://stock.naver.com/")
-    if not isinstance(rows, list):
-        rows = []
+    rows = (rows if isinstance(rows, list) else [])[:100]
+    codes = [str(r.get("itemcode") or "") for r in rows if r.get("itemcode")]
+    floor_map = fetch_kr_stock_floor_map(codes)
 
     items = []
-    for idx, row in enumerate(rows[:100], start=1):
+    for idx, row in enumerate(rows, start=1):
         code = str(row.get("itemcode") or "")
         if not code:
             continue
@@ -957,6 +974,7 @@ def build_kr_stocks_payload(sort: str = "marketSum"):
         sosok = str(row.get("sosok") or "")
         market = "KOSPI" if sosok == "0" else ("KOSDAQ" if sosok == "1" else "KRX")
 
+        avg_krw, inv_cnt = format_kr_floor_fields(floor_map, code)
         items.append({
             "rank": idx,
             "code": code,
@@ -971,6 +989,8 @@ def build_kr_stocks_payload(sort: str = "marketSum"):
             "marketCap": format_krw_eok_jo(row.get("marketSum")),
             "per": format_decimal_2(row.get("per")),
             "pbr": format_decimal_2(row.get("pbr")),
+            "avgPriceKrw": avg_krw,
+            "investorCount": inv_cnt,
             "url": f"https://m.stock.naver.com/domestic/stock/{code}/total",
         })
 
@@ -1132,10 +1152,12 @@ def build_kr_etfs_payload(sort: str = "aumDesc"):
         f"?listingType={sort_norm}&index=0&size=100"
     )
     data = fetch_json(url, referer="https://stock.naver.com/")
-    rows = data.get("items") or []
+    rows = (data.get("items") or [])[:100]
+    codes = [str(r.get("itemCode") or "") for r in rows if r.get("itemCode")]
+    floor_map = fetch_kr_stock_floor_map(codes)
 
     items = []
-    for idx, row in enumerate(rows[:100], start=1):
+    for idx, row in enumerate(rows, start=1):
         code = str(row.get("itemCode") or "")
         if not code:
             continue
@@ -1146,6 +1168,7 @@ def build_kr_etfs_payload(sort: str = "aumDesc"):
         change_str = f"{int(round(chg_val)):,}" if chg_val is not None else "0"
 
         item_name = row.get("itemName") or code
+        avg_krw, inv_cnt = format_kr_floor_fields(floor_map, code)
         items.append({
             "rank": idx,
             "code": code,
@@ -1159,6 +1182,8 @@ def build_kr_etfs_payload(sort: str = "aumDesc"):
             "tradingValue": format_krw_eok_jo(src.get("tradingValue")),
             "marketCap": format_krw_eok_jo(row.get("totalNetAssets")),
             "category": row.get("etfType") or "-",
+            "avgPriceKrw": avg_krw,
+            "investorCount": inv_cnt,
             "url": f"https://m.stock.naver.com/domestic/stock/{code}/",
         })
 
