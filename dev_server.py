@@ -751,11 +751,12 @@ def build_us_chart_payload(kind: str, code: str, period: str = "day"):
     now = datetime.now(timezone.utc) + timedelta(hours=9)
     start_dt = (now - timedelta(days=days)).strftime("%Y%m%d0000")
     end_dt = now.strftime("%Y%m%d2359")
+    base_url = "https://m.stock.naver.com/api" if kind_norm == "futures" else "https://api.stock.naver.com"
     url = (
-        f"https://api.stock.naver.com/chart/foreign/{kind_norm}/{urllib.parse.quote(code)}/{period_norm}"
+        f"{base_url}/chart/foreign/{kind_norm}/{urllib.parse.quote(code)}/{period_norm}"
         f"?startDateTime={start_dt}&endDateTime={end_dt}"
     )
-    arr = fetch_json(url, referer="https://stock.naver.com/")
+    arr = fetch_json(url, referer="https://m.stock.naver.com/")
     dedup = {}
     if isinstance(arr, list):
         for row in arr:

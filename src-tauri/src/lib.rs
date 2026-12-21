@@ -1565,11 +1565,16 @@ async fn fetch_us_chart_inner(
         _ => return Err(format!("Unsupported period: {}", period)),
     };
     let (start_dt, end_dt) = kst_date_range(days);
+    let base_url = if kind_norm == "futures" {
+        "https://m.stock.naver.com/api"
+    } else {
+        "https://api.stock.naver.com"
+    };
     let url = format!(
-        "https://api.stock.naver.com/chart/foreign/{}/{}/{}?startDateTime={}&endDateTime={}",
-        kind_norm, code, period_norm, start_dt, end_dt
+        "{}/chart/foreign/{}/{}/{}?startDateTime={}&endDateTime={}",
+        base_url, kind_norm, code, period_norm, start_dt, end_dt
     );
-    let json = fetch_json_with_referer(client, &url, "https://stock.naver.com/").await?;
+    let json = fetch_json_with_referer(client, &url, "https://m.stock.naver.com/").await?;
     let mut map: BTreeMap<String, OhlcvPoint> = BTreeMap::new();
     if let Some(arr) = json.as_array() {
         for row in arr {

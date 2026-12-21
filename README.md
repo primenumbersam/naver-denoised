@@ -89,7 +89,7 @@
 - **미국 선물 기본 시세 (3종):**
   `https://api.stock.naver.com/futures/{code}/basic`
 - **미국 선물 차트 (1년 일봉 / 3년 주봉 / 10년 월봉):**
-  `https://api.stock.naver.com/chart/foreign/futures/{code}/{day/week/month}?startDateTime=...&endDateTime=...`
+  `https://m.stock.naver.com/api/chart/foreign/futures/{code}/{day/week/month}?startDateTime=...&endDateTime=...`
 
 ### 3.5 Phase 5~8: 국내·미국 주식 및 ETF (`kr-etf.js`, `kr-stock.js`, `us-etf.js`, `us-stock.js`)
 - 각 메뉴별 상위 100종목 목록을 수신하며 키워드 필터링, 모바일 전용 상세 페이지 바로가기 링크를 제공한다.
