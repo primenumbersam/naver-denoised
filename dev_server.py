@@ -83,14 +83,56 @@ def fetch_single_item(category: str, code: str, with_prices: bool):
         except Exception as exc:
             print(f"[WARN] prices fetch failed ({category}/{code}): {exc}")
 
+    is_futures_cat = category in ("energy", "metals")
+    if with_prices and is_futures_cat and not history:
+        now_kst = datetime.now(timezone.utc) + timedelta(hours=9)
+        start_dt = (now_kst - timedelta(days=30)).strftime("%Y%m%d0000")
+        end_dt = now_kst.strftime("%Y%m%d2359")
+        fallback_url = (
+            f"https://m.stock.naver.com/api/chart/foreign/futures/{urllib.parse.quote(code)}/day"
+            f"?startDateTime={start_dt}&endDateTime={end_dt}"
+        )
+        try:
+            arr = fetch_json(fallback_url, referer="https://m.stock.naver.com/")
+            by_date = {}
+            for row in arr or []:
+                d = format_yyyymmdd(row.get("localDate"))
+                v = parse_float(row.get("closePrice"))
+                if d and v is not None:
+                    by_date[d] = v
+            history = [{"time": d, "value": by_date[d]} for d in sorted(by_date.keys())]
+        except Exception as exc:
+            print(f"[WARN] futures chart fallback failed ({category}/{code}): {exc}")
+
+    price = result.get("closePrice") or "-"
+    change = result.get("fluctuations") or "0"
+    ratio = result.get("fluctuationsRatio") or "0"
+    trend = (result.get("fluctuationsType") or {}).get("name") or "UNCHANGED"
+
+    if is_futures_cat and (str(change).strip() in ("", "-") or str(ratio).strip() in ("", "-")) and len(history) >= 2:
+        prev_v = history[-2]["value"]
+        cur_v = history[-1]["value"]
+        if prev_v != 0:
+            diff = cur_v - prev_v
+            if abs(diff) > 1e-9:
+                pct = (diff / prev_v) * 100.0
+                frac = price.split(".", 1)[1] if "." in price else ""
+                decimals = min(max(len(frac), 2), 4)
+                change = f"{diff:,.{decimals}f}"
+                ratio = f"{pct:.2f}"
+                trend = "RISING" if diff > 0 else "FALLING"
+
+    cutoff = (datetime.now(timezone.utc) + timedelta(hours=9) - timedelta(days=14)).strftime("%Y-%m-%d")
+    history = [pt for pt in history if pt["time"] >= cutoff]
+
     return {
         "category": category,
         "code": result.get("reutersCode") or code,
         "name": result.get("name") or code,
-        "price": result.get("closePrice") or "-",
-        "change": result.get("fluctuations") or "0",
-        "ratio": result.get("fluctuationsRatio") or "0",
-        "trend": (result.get("fluctuationsType") or {}).get("name") or "UNCHANGED",
+        "price": price,
+        "change": change,
+        "ratio": ratio,
+        "trend": trend,
         "unit": result.get("unit") or "",
         "tradedAt": result.get("localTradedAt") or "",
         "marketStatus": result.get("marketStatus") or "",
@@ -131,15 +173,16 @@ def fetch_upbit_market_item(category: str, market: str, name: str, unit: str, de
             else ""
         )
         candles = fetch_json(
-            f"https://api.upbit.com/v1/candles/days?market={urllib.parse.quote(market)}&count=10",
+            f"https://api.upbit.com/v1/candles/days?market={urllib.parse.quote(market)}&count=15",
             referer="https://upbit.com/",
         )
+        cutoff = (datetime.now(timezone.utc) + timedelta(hours=9) - timedelta(days=14)).strftime("%Y-%m-%d")
         hist_map = {}
         for row in candles or []:
             dt = row.get("candle_date_time_kst") or ""
             if len(dt) >= 10 and row.get("trade_price") is not None:
                 hist_map[dt[:10]] = float(row["trade_price"])
-        history = [{"time": k, "value": hist_map[k]} for k in sorted(hist_map.keys())]
+        history = [{"time": k, "value": hist_map[k]} for k in sorted(hist_map.keys()) if k >= cutoff]
         return {
             "category": category,
             "code": market,
@@ -278,6 +321,41 @@ def build_market_chart_payload(category: str, code: str, range_key: str):
             "range": range_norm,
             "isIntraday": is_intraday,
             "points": points,
+        }
+
+    if category in ("energy", "metals") and not is_intraday:
+        period, days = {
+            "3M": ("day", 95),
+            "1Y": ("week", 370),
+            "5Y": ("month", 365 * 5 + 30),
+        }[range_norm]
+        now_kst = datetime.now(timezone.utc) + timedelta(hours=9)
+        start_dt = (now_kst - timedelta(days=days)).strftime("%Y%m%d0000")
+        end_dt = now_kst.strftime("%Y%m%d2359")
+        url = (
+            f"https://m.stock.naver.com/api/chart/foreign/futures/{urllib.parse.quote(code)}/{period}"
+            f"?startDateTime={start_dt}&endDateTime={end_dt}"
+        )
+        arr = fetch_json(url, referer="https://m.stock.naver.com/")
+        dedup = {}
+        for row in arr or []:
+            d = format_yyyymmdd(row.get("localDate"))
+            v = parse_float(row.get("closePrice"))
+            if d and v is not None:
+                dedup[d] = {
+                    "time": d,
+                    "label": d,
+                    "value": v,
+                    "open": parse_float(row.get("openPrice")),
+                    "high": parse_float(row.get("highPrice")),
+                    "low": parse_float(row.get("lowPrice")),
+                }
+        return {
+            "category": category,
+            "code": code,
+            "range": range_norm,
+            "isIntraday": False,
+            "points": [dedup[k] for k in sorted(dedup.keys())],
         }
 
     is_fx_bank = category == "exchange" and code.startswith("FX_") and len(code) >= 6
@@ -786,14 +864,37 @@ def fetch_us_card(kind: str, code: str):
     )
     chart_payload = build_us_chart_payload(kind, code, "day")
     name_key = "indexName" if kind == "index" else "futuresName"
+    price = basic.get("closePrice") or "-"
+    change = basic.get("compareToPreviousClosePrice") or ""
+    ratio = basic.get("fluctuationsRatio") or ""
+    trend = (basic.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED"
+    points = chart_payload["points"]
+
+    if kind == "futures" and (str(change).strip() in ("", "-") or str(ratio).strip() in ("", "-")) and len(points) >= 2:
+        prev_v = points[-2]["close"]
+        cur_v = points[-1]["close"]
+        if prev_v != 0:
+            diff = cur_v - prev_v
+            if abs(diff) > 1e-9:
+                pct = (diff / prev_v) * 100.0
+                frac = price.split(".", 1)[1] if "." in price else ""
+                decimals = min(max(len(frac), 2), 4)
+                change = f"{diff:,.{decimals}f}"
+                ratio = f"{pct:.2f}"
+                trend = "RISING" if diff > 0 else "FALLING"
+    elif not change:
+        change = "0"
+    if not ratio:
+        ratio = "0"
+
     return {
         "kind": kind,
         "code": code,
         "name": basic.get(name_key) or code,
-        "price": basic.get("closePrice") or "-",
-        "change": basic.get("compareToPreviousClosePrice") or "0",
-        "ratio": basic.get("fluctuationsRatio") or "0",
-        "trend": (basic.get("compareToPreviousPrice") or {}).get("name") or "UNCHANGED",
+        "price": price,
+        "change": change,
+        "ratio": ratio,
+        "trend": trend,
         "tradedAt": basic.get("localTradedAt") or "",
         "marketStatus": basic.get("marketStatus") or "",
         "history": chart_payload["points"],

@@ -428,7 +428,7 @@ async fn fetch_single_item(
     let detail_json = fetch_json(client, &detail_url).await.ok()?;
     let result = detail_json.get("result")?;
 
-    let history = if with_prices {
+    let mut history = if with_prices {
         let prices_url = format!(
             "https://m.stock.naver.com/front-api/marketIndex/prices?category={}&reutersCode={}&page=1",
             category, code
@@ -437,6 +437,82 @@ async fn fetch_single_item(
     } else {
         Vec::new()
     };
+
+    let is_futures_cat = category == "energy" || category == "metals";
+    if with_prices && is_futures_cat && history.is_empty() {
+        let (start_dt, end_dt) = kst_date_range(30);
+        let fallback_url = format!(
+            "https://m.stock.naver.com/api/chart/foreign/futures/{}/day?startDateTime={}&endDateTime={}",
+            code, start_dt, end_dt
+        );
+        if let Ok(arr_json) =
+            fetch_json_with_referer(client, &fallback_url, "https://m.stock.naver.com/").await
+        {
+            if let Some(arr) = arr_json.as_array() {
+                let mut map: BTreeMap<String, f64> = BTreeMap::new();
+                for row in arr {
+                    if let (Some(d), Some(v)) = (
+                        row.get("localDate").and_then(|v| v.as_str()).and_then(format_yyyymmdd),
+                        parse_json_f64(row.get("closePrice")),
+                    ) {
+                        map.insert(d, v);
+                    }
+                }
+                history = map
+                    .into_iter()
+                    .map(|(time, value)| HistoryPoint { time, value })
+                    .collect();
+            }
+        }
+    }
+
+    let price = result
+        .get("closePrice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("-")
+        .to_string();
+    let mut change = result
+        .get("fluctuations")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0")
+        .to_string();
+    let mut ratio = result
+        .get("fluctuationsRatio")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0")
+        .to_string();
+    let mut trend = result
+        .get("fluctuationsType")
+        .and_then(|t| t.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("UNCHANGED")
+        .to_string();
+
+    let missing_change = matches!(change.trim(), "" | "-") || matches!(ratio.trim(), "" | "-");
+    if is_futures_cat && missing_change && history.len() >= 2 {
+        let prev = history[history.len() - 2].value;
+        let cur = history[history.len() - 1].value;
+        if prev != 0.0 {
+            let diff = cur - prev;
+            if diff.abs() > 1e-9 {
+                let pct = (diff / prev) * 100.0;
+                let decimals = price
+                    .split('.')
+                    .nth(1)
+                    .map(|f| f.len().clamp(2, 4))
+                    .unwrap_or(2);
+                change = format_comma_f64(diff, decimals);
+                ratio = format!("{:.2}", pct);
+                trend = if diff > 0.0 { "RISING" } else { "FALLING" }.to_string();
+            }
+        }
+    }
+
+    let cutoff = format_yyyymmdd(&kst_date_range(14).0).unwrap_or_default();
+    let history = history
+        .into_iter()
+        .filter(|pt| pt.time >= cutoff)
+        .collect();
 
     Some(MarketItem {
         category: category.to_string(),
@@ -450,27 +526,10 @@ async fn fetch_single_item(
             .and_then(|v| v.as_str())
             .unwrap_or(code)
             .to_string(),
-        price: result
-            .get("closePrice")
-            .and_then(|v| v.as_str())
-            .unwrap_or("-")
-            .to_string(),
-        change: result
-            .get("fluctuations")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0")
-            .to_string(),
-        ratio: result
-            .get("fluctuationsRatio")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0")
-            .to_string(),
-        trend: result
-            .get("fluctuationsType")
-            .and_then(|t| t.get("name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("UNCHANGED")
-            .to_string(),
+        price,
+        change,
+        ratio,
+        trend,
         unit: result
             .get("unit")
             .and_then(|v| v.as_str())
@@ -553,7 +612,7 @@ async fn fetch_upbit_market_item(
 ) -> Option<MarketItem> {
     let ticker_url = format!("https://api.upbit.com/v1/ticker?markets={}", market);
     let candles_url = format!(
-        "https://api.upbit.com/v1/candles/days?market={}&count=10",
+        "https://api.upbit.com/v1/candles/days?market={}&count=15",
         market
     );
     let (ticker_res, candles_res) = tokio::join!(
@@ -605,8 +664,10 @@ async fn fetch_upbit_market_item(
             }
         }
     }
+    let cutoff = format_yyyymmdd(&kst_date_range(14).0).unwrap_or_default();
     let history = hist_map
         .into_iter()
+        .filter(|(time, _)| *time >= cutoff)
         .map(|(time, value)| HistoryPoint { time, value })
         .collect();
 
@@ -796,6 +857,50 @@ pub async fn fetch_market_index_chart(
             range: range_norm,
             is_intraday,
             points,
+        });
+    }
+
+    if (category == "energy" || category == "metals") && !is_intraday {
+        let (period, days) = match range_norm.as_str() {
+            "3M" => ("day", 95),
+            "1Y" => ("week", 370),
+            "5Y" => ("month", 365 * 5 + 30),
+            _ => unreachable!(),
+        };
+        let (start_dt, end_dt) = kst_date_range(days);
+        let url = format!(
+            "https://m.stock.naver.com/api/chart/foreign/futures/{}/{}?startDateTime={}&endDateTime={}",
+            code, period, start_dt, end_dt
+        );
+        let client = build_client()?;
+        let json = fetch_json_with_referer(&client, &url, "https://m.stock.naver.com/").await?;
+        let mut map: BTreeMap<String, ChartPoint> = BTreeMap::new();
+        if let Some(arr) = json.as_array() {
+            for row in arr {
+                if let (Some(d), Some(v)) = (
+                    row.get("localDate").and_then(|v| v.as_str()).and_then(format_yyyymmdd),
+                    parse_json_f64(row.get("closePrice")),
+                ) {
+                    map.insert(
+                        d.clone(),
+                        ChartPoint {
+                            time: Value::from(d.clone()),
+                            label: d,
+                            value: v,
+                            open: parse_json_f64(row.get("openPrice")),
+                            high: parse_json_f64(row.get("highPrice")),
+                            low: parse_json_f64(row.get("lowPrice")),
+                        },
+                    );
+                }
+            }
+        }
+        return Ok(ChartSeriesResponse {
+            category,
+            code,
+            range: range_norm,
+            is_intraday: false,
+            points: map.into_values().collect(),
         });
     }
 
@@ -1624,23 +1729,56 @@ async fn fetch_us_card(client: &reqwest::Client, kind: &str, code: &str) -> Resu
     let chart = fetch_us_chart_inner(client, kind, code, "day").await?;
     let name_key = if kind == "index" { "indexName" } else { "futuresName" };
 
+    let price = basic
+        .get("closePrice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("-")
+        .to_string();
+    let mut change = basic
+        .get("compareToPreviousClosePrice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0")
+        .to_string();
+    let mut ratio = basic
+        .get("fluctuationsRatio")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0")
+        .to_string();
+    let mut trend = basic
+        .get("compareToPreviousPrice")
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("UNCHANGED")
+        .to_string();
+
+    let missing_change = matches!(change.trim(), "" | "-") || matches!(ratio.trim(), "" | "-");
+    if kind == "futures" && missing_change && chart.points.len() >= 2 {
+        let prev = chart.points[chart.points.len() - 2].close;
+        let cur = chart.points[chart.points.len() - 1].close;
+        if prev != 0.0 {
+            let diff = cur - prev;
+            if diff.abs() > 1e-9 {
+                let pct = (diff / prev) * 100.0;
+                let decimals = price
+                    .split('.')
+                    .nth(1)
+                    .map(|f| f.len().clamp(2, 4))
+                    .unwrap_or(2);
+                change = format_comma_f64(diff, decimals);
+                ratio = format!("{:.2}", pct);
+                trend = if diff > 0.0 { "RISING" } else { "FALLING" }.to_string();
+            }
+        }
+    }
+
     Ok(UsCard {
         kind: kind.to_string(),
         code: code.to_string(),
         name: basic.get(name_key).and_then(|v| v.as_str()).unwrap_or(code).to_string(),
-        price: basic.get("closePrice").and_then(|v| v.as_str()).unwrap_or("-").to_string(),
-        change: basic
-            .get("compareToPreviousClosePrice")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0")
-            .to_string(),
-        ratio: basic.get("fluctuationsRatio").and_then(|v| v.as_str()).unwrap_or("0").to_string(),
-        trend: basic
-            .get("compareToPreviousPrice")
-            .and_then(|v| v.get("name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("UNCHANGED")
-            .to_string(),
+        price,
+        change,
+        ratio,
+        trend,
         traded_at: basic.get("localTradedAt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         market_status: basic.get("marketStatus").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         history: chart.points,

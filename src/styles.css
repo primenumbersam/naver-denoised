@@ -960,6 +960,16 @@ body {
   border-bottom: none;
 }
 
+.investor-table {
+  table-layout: fixed;
+  min-width: 820px;
+}
+
+.investor-table th,
+.investor-table td {
+  padding: 10px 8px;
+}
+
 /* Phase 8: US Stocks Table */
 .stock-table .col-rank {
   width: 52px;

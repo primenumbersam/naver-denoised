@@ -15,6 +15,8 @@ const CHART_RANGES = [
   { key: '5Y', label: '5년' },
 ];
 
+const NO_1D_CODES = new Set(['CLcv1', 'DCBc1', 'GCcv1', 'SIcv1', 'HGcv1']);
+
 let chartEntries = [];
 let detailChartEntry = null;
 const detailChartCache = new Map();
@@ -42,12 +44,55 @@ function getTrendClass(trend) {
   return 'trend-flat';
 }
 
+function formatDisplayPrice(item) {
+  const raw = String(item.price ?? '-').trim();
+  if (item.category !== 'bond') return raw;
+  const num = parseFloat(raw.replace(/,/g, ''));
+  if (Number.isNaN(num)) return raw;
+  return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function formatChange(item) {
-  if (item.ratio === '-' || item.change === '0.00') {
+  const rawChange = String(item.change ?? '').trim();
+  const rawRatio = String(item.ratio ?? '').trim();
+  const missingChange = rawChange === '' || rawChange === '-';
+  const missingRatio = rawRatio === '' || rawRatio === '-';
+  if (missingChange && missingRatio) {
+    return '-';
+  }
+
+  const changeNum = parseFloat(rawChange.replace(/,/g, ''));
+  const hasChange = !missingChange && !Number.isNaN(changeNum) && Math.abs(changeNum) > 1e-9;
+  const hasRatio = !missingRatio;
+
+  if (item.trend === 'UNCHANGED' || (!hasChange && !hasRatio)) {
     return '보합';
   }
-  const sign = item.trend === 'RISING' && !item.change.startsWith('+') ? '+' : '';
-  return `${sign}${item.change} (${sign}${item.ratio}%)`;
+
+  const sign = item.trend === 'RISING' && !rawChange.startsWith('+') ? '+' : '';
+  const ratioSign = item.trend === 'RISING' && !rawRatio.startsWith('+') ? '+' : '';
+  if (hasChange && !hasRatio) {
+    const suffix = item.category === 'standardInterest' ? '%p' : '';
+    return `${sign}${rawChange}${suffix}`;
+  }
+  if (!hasChange && hasRatio) {
+    return `${ratioSign}${rawRatio}%`;
+  }
+  return `${sign}${rawChange} (${ratioSign}${rawRatio}%)`;
+}
+
+function getRangeTrend(points, fallbackTrend = 'UNCHANGED') {
+  if (!Array.isArray(points) || points.length < 2) {
+    return fallbackTrend;
+  }
+  const first = points[0]?.value;
+  const last = points[points.length - 1]?.value;
+  if (typeof first !== 'number' || typeof last !== 'number') {
+    return fallbackTrend;
+  }
+  if (last > first) return 'RISING';
+  if (last < first) return 'FALLING';
+  return 'UNCHANGED';
 }
 
 function mountChart(container, item, isDetail = false, pointsOverride = null, isIntraday = false) {
@@ -58,7 +103,8 @@ function mountChart(container, item, isDetail = false, pointsOverride = null, is
 
   const seriesData = sourcePoints.map((pt) => ({ time: pt.time, value: pt.value }));
   const colors = getChartColors();
-  const lineColor = getLineColorByTrend(item.trend, colors);
+  const chartTrend = getRangeTrend(sourcePoints, item.trend);
+  const lineColor = getLineColorByTrend(chartTrend, colors);
 
   const chart = window.LightweightCharts.createChart(container, {
     width: container.clientWidth || (isDetail ? 680 : 260),
@@ -110,7 +156,7 @@ function mountChart(container, item, isDetail = false, pointsOverride = null, is
   });
   ro.observe(container);
 
-  const entry = { chart, series, ro, trend: item.trend };
+  const entry = { chart, series, ro, trend: chartTrend };
   if (isDetail) {
     detailChartEntry = entry;
   } else {
@@ -227,7 +273,10 @@ export function openDetailView(overlayEl, item) {
   const unitHtml = item.unit ? `<span class="card-unit">${item.unit}</span>` : '';
   const datePart = item.tradedAt ? item.tradedAt.slice(0, 16).replace('T', ' ') : '-';
   const hasChart = Array.isArray(item.history) && item.history.length > 0;
-  const tabsHtml = CHART_RANGES.map(
+  const ranges = NO_1D_CODES.has(item.code)
+    ? CHART_RANGES.filter((r) => r.key !== '1D')
+    : CHART_RANGES;
+  const tabsHtml = ranges.map(
     (r) => `<button type="button" class="chart-tab${r.key === '3M' ? ' active' : ''}" data-range="${r.key}">${r.label}</button>`
   ).join('');
 
@@ -249,7 +298,7 @@ export function openDetailView(overlayEl, item) {
       </div>
 
       <div class="detail-price-box">
-        <div class="detail-price">${item.price}${unitHtml}</div>
+        <div class="detail-price">${formatDisplayPrice(item)}${unitHtml}</div>
         <div style="display:flex; align-items:center; gap:10px;">
           <span class="trend-pill ${getTrendClass(item.trend)}">${formatChange(item)}</span>
           <span style="font-size:12px; color:var(--text-muted);">기준: ${datePart}</span>
@@ -367,7 +416,7 @@ function createCardElement(item, onSelect) {
   const priceRow = document.createElement('div');
   priceRow.className = 'card-price-row';
   const unitText = item.unit ? `<span class="card-unit">${item.unit}</span>` : '';
-  priceRow.innerHTML = `<div class="card-price">${item.price}${unitText}</div>`;
+  priceRow.innerHTML = `<div class="card-price">${formatDisplayPrice(item)}${unitText}</div>`;
   card.appendChild(priceRow);
 
   if (Array.isArray(item.history) && item.history.length > 0) {

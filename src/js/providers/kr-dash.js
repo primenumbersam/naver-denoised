@@ -616,7 +616,19 @@ function renderInvestorSection(investorTrend, kospiItem) {
       </div>
     </div>
     <div class="data-table-wrap">
-      <table class="data-table">
+      <table class="data-table investor-table">
+        <colgroup>
+          <col style="width:11%;">
+          <col style="width:11%;">
+          <col style="width:15%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+          <col style="width:9%;">
+        </colgroup>
         <thead>
           <tr>
             <th>${activeInvestorTab === 'time' ? '시각' : '일자'}</th>
